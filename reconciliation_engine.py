@@ -24,12 +24,27 @@ from categorizer import auto_categorize_description
 INVESTMENT_EXPENSE_CATEGORY = "Insurance & Investments"
 
 BROKER_DEBIT_KEYWORDS = (
+    # Exchanges & Clearing
+    "indian clearing", "iccl", "bse star", "bsestar", "bse ", "nse ", "nsccl", "mfss",
+    # Brokers & Wealth Platforms
     "zerodha", "coin", "groww", "upstox", "kuvera", "indmoney", "angel one",
     "angelone", "icici direct", "icicidirect", "hdfc sec", "hdfcsec",
-    "indian clearing", "iccl", "bse star", "mfcentral", "cams", "kfintech",
-    "sip ", "mutual fund", "amc", "nps ", "ppf ", "paytm money", "smallcase",
-    "motilal oswal", "anand rathi", "kotak sec",
+    "paytm money", "smallcase", "motilal oswal", "anand rathi", "kotak sec",
+    "5paisa", "dhan", "fyers", "geojit", "axisdirect", "sbisec", "scripbox",
+    "etmoney", "dezerv", "fisdom", "nuvama", "sharekhan",
+    # Depositories, RTAs & Mutual Fund Houses (AMCs)
+    "mfcentral", "cams", "kfintech", "sip ", "mutual fund", "amc",
+    "sbi mf", "sbimf", "hdfc mf", "hdfcfund", "icici pru", "nippon",
+    "ppfas", "parag parikh", "quant mf", "quant mutual", "axis mf",
+    "uti mf", "mirae asset", "dsp ", "kotak mf", "tata mf", "aditya birla",
+    "canara robeco", "franklin", "invesco", "edelweiss", "bandhan",
+    "sundaram", "hsbc mf", "whiteoak", "navi mf", "lic mf",
+    # Bonds, Retirement & Investment-Linked Policies
+    "rbi retail", "wint wealth", "goldenpi", "indiabonds", "stable money",
+    "nps ", "protean", "ppf ", "epfo", "sgb", "lic ", "ulip",
 )
+
+_EXCHANGE_PLATFORMS = ("nse", "bse", "nsccl", "ncl", "iccl", "bsestar", "mfss", "mcx")
 
 _NOISE_TOKENS = {
     "direct", "regular", "plan", "growth", "idcw", "dividend", "option",
@@ -142,6 +157,88 @@ def _match_holding(
     return None, ""
 
 
+def _is_exchange_source(item: Dict[str, Any]) -> bool:
+    plat = str(item.get("platform") or "").lower()
+    src = str(item.get("_source_email") or item.get("_source_file") or "").lower()
+    combined = f"{plat} {src}"
+    return any(tok in combined for tok in _EXCHANGE_PLATFORMS)
+
+
+def _deduplicate_exchange_and_broker_items(
+    extracted_items: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """
+    Collapse duplicate trade confirmations when BOTH an exchange (NSE/BSE/ICCL/NCL)
+    and a broker/AMC report the same trade on the same date (±1 day) for the same
+    holding and units/amount. Preserves the richer broker/AMC record and marks it
+    as exchange cross-verified.
+    """
+    if not extracted_items:
+        return []
+
+    deduped: List[Dict[str, Any]] = []
+    for raw in extracted_items:
+        item = dict(raw)
+        kind = str(item.get("record_kind") or "snapshot").strip().lower()
+        act = str(item.get("action") or "HOLD").strip().upper()
+        if kind != "trade" and act not in ("BUY", "SELL", "SIP"):
+            deduped.append(item)
+            continue
+
+        item_name = str(item.get("resolved_name") or item.get("name_or_symbol") or "")
+        item_dt = _safe_date(item.get("trade_date"))
+        item_amt = float(item.get("amount") or item.get("current_value") or 0.0)
+        item_units = float(item.get("units") or 0.0)
+        item_is_exch = _is_exchange_source(item)
+
+        merged = False
+        for existing in deduped:
+            ex_kind = str(existing.get("record_kind") or "snapshot").strip().lower()
+            ex_act = str(existing.get("action") or "HOLD").strip().upper()
+            if ex_kind != "trade" and ex_act not in ("BUY", "SELL", "SIP"):
+                continue
+            if ex_act != act and not ({ex_act, act} <= {"BUY", "SIP"}):
+                continue
+
+            ex_name = str(existing.get("resolved_name") or existing.get("name_or_symbol") or "")
+            if _name_similarity(item_name, ex_name) < 0.75:
+                continue
+
+            ex_dt = _safe_date(existing.get("trade_date"))
+            if item_dt and ex_dt and abs((item_dt - ex_dt).days) > 1:
+                continue
+
+            ex_amt = float(existing.get("amount") or existing.get("current_value") or 0.0)
+            ex_units = float(existing.get("units") or 0.0)
+            amt_close = (item_amt > 0 and ex_amt > 0 and abs(item_amt - ex_amt) <= max(2.0, ex_amt * 0.015))
+            units_close = (item_units > 0 and ex_units > 0 and abs(item_units - ex_units) <= 0.01)
+            if not (amt_close or units_close):
+                continue
+
+            ex_is_exch = _is_exchange_source(existing)
+            # Prefer non-exchange (broker/AMC) record for platform/ISIN/folio richness
+            if ex_is_exch and not item_is_exch:
+                exch_label = str(existing.get("platform") or "Exchange").upper()
+                existing.update(item)
+                existing["_exchange_verified"] = exch_label
+            elif item_is_exch and not ex_is_exch:
+                exch_label = str(item.get("platform") or "Exchange").upper()
+                existing["_exchange_verified"] = exch_label
+            else:
+                # Merge any missing identifiers
+                if not existing.get("isin") and item.get("isin"):
+                    existing["isin"] = item["isin"]
+                if not existing.get("folio_number") and item.get("folio_number"):
+                    existing["folio_number"] = item["folio_number"]
+            merged = True
+            break
+
+        if not merged:
+            deduped.append(item)
+
+    return deduped
+
+
 # ---------------------------------------------------------------------------
 # 1. INVESTMENT VALIDATION & RECONCILIATION
 # ---------------------------------------------------------------------------
@@ -167,7 +264,9 @@ def reconcile_investments(
     matched_existing_ids: set = set()
     snapshot_count = 0
 
-    for idx, raw in enumerate(extracted_items or []):
+    cleaned_items = _deduplicate_exchange_and_broker_items(extracted_items or [])
+
+    for idx, raw in enumerate(cleaned_items):
         name = str(raw.get("resolved_name") or raw.get("name_or_symbol") or raw.get("description") or "Unnamed Holding").strip()
         inv_type = str(raw.get("type") or raw.get("investment_type") or "Equity").strip()
         platform = str(raw.get("platform") or "Generic Broker").strip()
@@ -279,13 +378,18 @@ def reconcile_investments(
                         ),
                     })
 
+        exch_ver = str(raw.get("_exchange_verified") or "").strip()
+        final_match_reason = match_reason or "New"
+        if exch_ver:
+            final_match_reason = f"{final_match_reason} · ✅ Verified by {exch_ver}"
+
         rows.append({
             "idx": idx,
             "status": status,
             "action": default_action,
             "holding_name": name,
             "matched_holding": ex_name or "—",
-            "match_reason": match_reason or "New",
+            "match_reason": final_match_reason,
             "type": inv_type,
             "platform": platform,
             "record_kind": record_kind,
@@ -524,3 +628,4 @@ def _suggest_portfolio_target(desc_low: str, existing_inv_df: Optional[pd.DataFr
         if h_plat and len(h_plat) >= 4 and h_plat.lower() in desc_low:
             return f"{h_plat} Portfolio"
     return ""
+

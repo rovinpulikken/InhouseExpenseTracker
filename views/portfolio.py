@@ -66,7 +66,7 @@ def _add_holdings_body(current_user, user_family_id) -> None:
     elif mode == "📤 Import Statement":
         st.caption("Upload broker CSV, Excel, PDF, or screenshot. Gemini AI extracts holdings automatically.")
         if not imap_ready:
-            st.caption("💡 Configure Gmail IMAP in **Settings → Integrations** to unlock **📩 Sync from Email** for CAS & broker statements.")
+            st.caption("💡 Configure Gmail IMAP in **Settings → Integrations** to unlock **📩 Sync from Email** for BSE/NSE, Mutual Fund AMC, CAS & broker statements.")
         tpl = pd.DataFrame({
             "Stock Code / Name": ["HDFC Bank", "Nifty 50 Index Fund"],
             "Platform / Broker": ["Zerodha", "ICICI Direct"],

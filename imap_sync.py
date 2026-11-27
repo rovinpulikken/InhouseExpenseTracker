@@ -94,25 +94,65 @@ def _decode_mime_header(raw_val: Optional[str]) -> str:
 # FINANCIAL EMAIL CLASSIFIER (PURE & UNIT-TESTABLE)
 # ---------------------------------------------------------------------------
 INVESTMENT_SENDER_KEYWORDS = (
+    # Exchanges & Clearing Corporations
+    "bseindia", "bsestar", "bsealert", "iccl", "nseindia", "nse.co.in",
+    "nsealert", "nsccl", "nseclearing", "mfss", "mcxindia", "msei",
+    # Depositories & Mutual Fund / Stock RTAs
     "camsonline", "cams", "kfintech", "karvy", "nsdl", "cdsl", "mfcentral",
+    "linkintime", "mufg", "bigshareonline", "alankit", "integratedindia",
+    "cameoindia", "purvashare", "beetal", "datamatics", "mcsregistrars",
+    # Brokers & Wealth Platforms
     "zerodha", "coin@", "groww", "upstox", "icicidirect", "hdfcsec",
     "angelone", "angelbroking", "kotaksecurities", "kuvera", "indmoney",
     "paytmmoney", "smallcase", "motilaloswal", "anandrathi", "sharekhan",
+    "5paisa", "dhan.co", "fyers", "aliceblue", "geojit", "axisdirect",
+    "sbisecurities", "iiflsecurities", "nuvama", "scripbox", "etmoney",
+    "dezerv", "fisdom", "wealthy.in", "vestedfinance", "interactivebrokers",
+    # Indian Mutual Fund Houses (AMCs)
     "sbimf", "hdfcfund", "icicipruamc", "nipponindiaim", "ppfas", "axismf",
-    "utimf", "miraeasset", "dspim", "kotakmf", "tatamutualfund", "amc",
-    "mutualfund", "epfindia", "npscra", "protean",
+    "utimf", "miraeasset", "dspim", "kotakmf", "tatamutualfund",
+    "adityabirlacapital", "abslamc", "birlasunlife", "quantmutual", "quantmf",
+    "motilaloswalmf", "canararobeco", "franklintempleton", "ftindia",
+    "invescomutualfund", "invesco", "edelweissmf", "bandhanmutual", "idfcmf",
+    "pgimindiamf", "sundarammutual", "hsbcmf", "barodabnpparibasmf",
+    "licmf", "unionmf", "mahindramanulife", "whiteoakamc", "whiteoak",
+    "360.one", "iiflmf", "navimf", "zerodhafundhouse", "jmfinancialmf",
+    "bajajamc", "samcomf", "njmutualfund", "oldbridgemf", "heliosmf",
+    "quantumamc", "itimf", "trustmf", "growwmf", "shriramamc",
+    "amc", "mutualfund",
+    # Bonds, G-Secs, Gold, Retirement & Investment-Linked Insurance
+    "rbiretaildirect", "rbi.org.in", "wintwealth", "goldenpi", "indiabonds",
+    "jiraaf", "gripinvest", "altifi", "stablemoney", "mmtcpamp", "safegold",
+    "epfindia", "npscra", "protean", "kfintechnps", "camsnps", "nsiindia",
+    "licindia", "hdfclife", "iciciprulife", "sbilife", "maxlife", "tataaia",
+    "carta.com", "qapita", "trica",
 )
 
 INVESTMENT_SUBJECT_KEYWORDS = (
+    # CAS / Demat / Exchange Statements & Trade Alerts
     "consolidated account statement", "cas statement", "e-cas", "ecas",
     "demat", "holding statement", "portfolio statement", "portfolio valuation",
-    "contract note", "trade confirmation", "sip allotment", "sip execution",
-    "sip confirmation", "sip instalment", "sip installment", "units allotted",
-    "allotment advice", "redemption confirmation", "switch confirmation",
-    "dividend", "mutual fund", "folio", "sovereign gold bond", "sgb",
+    "contract note", "trade confirmation", "trade alert", "trades executed",
+    "daily trade", "securities balance", "funds & securities",
+    "funds and securities", "margin statement", "retention statement",
+    "quarterly settlement", "running account settlement",
+    "bse star mf", "nse mfss", "exchange trade", "order confirmation",
+    # Mutual Fund / AMC Lifecycle
+    "statement of account", "account statement - folio", "mutual fund",
+    "folio", "sip allotment", "sip execution", "sip confirmation",
+    "sip instalment", "sip installment", "units allotted", "allotment advice",
+    "redemption confirmation", "switch confirmation", "stp confirmation",
+    "swp confirmation", "nfo allotment", "purchase confirmation",
+    "nav update", "fund value", "unit statement",
+    # Dividends, Corporate Actions, Bonds, Deposits, Retirement
+    "dividend", "ipo allotment", "bonus shares", "stock split",
+    "rights issue", "corporate action", "demat credit", "demat debit",
+    "sovereign gold bond", "sgb", "rbi retail direct", "g-sec", "t-bill",
+    "bond allotment", "coupon payment", "maturity proceeds",
     "fixed deposit advice", "fd advice", "fd renewal", "fd maturity",
-    "nps statement", "epf passbook", "ppf statement", "equity statement",
-    "capital gain", "annual holding", "monthly holding",
+    "interest certificate", "nps statement", "epf passbook", "ppf statement",
+    "equity statement", "capital gain", "annual holding", "monthly holding",
+    "ulip", "esop", "rsu vesting",
 )
 
 EXPENSE_SENDER_KEYWORDS = (
@@ -135,6 +175,7 @@ PROMO_EXCLUSION_KEYWORDS = (
     "offer expires", "limited time offer", "win cashback", "refer & earn",
     "refer and earn", "exclusive offer", "upgrade your card", "instant loan",
     "personal loan offer", "market outlook", "weekly wrap", "morning brief",
+    "investor awareness", "nfo open", "subscribe now", "invest now",
 )
 
 SUPPORTED_ATTACHMENT_EXTS = (".pdf", ".csv", ".xlsx", ".xls")
@@ -143,8 +184,9 @@ SUPPORTED_ATTACHMENT_EXTS = (".pdf", ".csv", ".xlsx", ".xls")
 def classify_financial_email(sender: str, subject: str) -> Optional[str]:
     """
     Classify an email header into 'investment', 'expense', or None.
-    Filters out marketing/promotional noise while catching Indian brokers,
-    depositories, AMCs, dividend advices, UPI/bank alerts, and card statements.
+    Covers BSE, NSE, clearing corporations, depositories, RTAs, Indian AMCs,
+    brokers, bond/FD/NPS/EPF providers, and bank/UPI/card expense alerts while
+    filtering out promotional/newsletter noise.
     """
     s_low = (sender or "").lower()
     sub_low = (subject or "").lower()
@@ -154,7 +196,8 @@ def classify_financial_email(sender: str, subject: str) -> Optional[str]:
     # Exclude obvious promotional/newsletter spam unless it clearly contains statement/confirmation
     strong_doc_signals = (
         "statement", "contract note", "allotment", "debited", "credited",
-        "dividend", "confirmation", "receipt", "transaction alert", "cas",
+        "dividend", "confirmation", "receipt", "transaction alert", "trade alert",
+        "trades executed", "securities balance", "cas", "passbook", "maturity",
     )
     if any(p in sub_low for p in PROMO_EXCLUSION_KEYWORDS) and not any(
         sig in sub_low for sig in strong_doc_signals
@@ -168,9 +211,11 @@ def classify_financial_email(sender: str, subject: str) -> Optional[str]:
     if inv_sender and any(
         k in sub_low
         for k in (
-            "statement", "order", "executed", "bought", "sold", "sip",
+            "statement", "order", "executed", "bought", "sold", "sip", "stp", "swp",
             "holding", "valuation", "summary", "credit", "allot", "redeem",
             "confirmation", "dividend", "nav", "fund", "demat", "folio",
+            "trade", "balance", "settlement", "maturity", "interest", "premium",
+            "passbook", "coupon", "bond", "ipo", "bonus", "split", "alert",
         )
     ):
         return "investment"

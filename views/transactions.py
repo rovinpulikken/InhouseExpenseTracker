@@ -463,7 +463,7 @@ def _render_import(current_user, user_family_id, view_mode: str) -> None:
             )
     else:
         st.caption(
-            "💡 Want 1-click inbox sync for bank alerts, CAMS/NSDL CAS & broker statements? "
+            "💡 Want 1-click inbox sync for BSE/NSE alerts, Mutual Fund AMCs, CAMS/NSDL CAS & bank statements? "
             "Configure Gmail IMAP once in **Settings → Integrations**."
         )
 

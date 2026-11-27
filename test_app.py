@@ -1337,13 +1337,22 @@ def test_email_investment_sync_and_reconciliation():
 
     init_db()
 
-    # 1. Email header classification (investments, expenses, promo spam)
+    # 1. Email header classification (BSE, NSE, AMCs, RTAs, bonds, brokers, expenses, promo spam)
     assert imap_sync.classify_financial_email("donotreply@camsonline.com", "Consolidated Account Statement (CAS) - Oct 2026") == "investment"
     assert imap_sync.classify_financial_email("alerts@zerodha.com", "Daily Contract Note for Equity Trades") == "investment"
     assert imap_sync.classify_financial_email("noreply@groww.in", "SIP Allotment Confirmation - Parag Parikh Flexi Cap") == "investment"
     assert imap_sync.classify_financial_email("investor@itc.in", "Dividend Credit Advice for FY 2025-26") == "investment"
+    assert imap_sync.classify_financial_email("alerts@nseindia.com", "NSE Daily Trade Alert - Trades Executed on 26-Nov-2026") == "investment"
+    assert imap_sync.classify_financial_email("bsealert@bseindia.com", "Funds and Securities Balance Statement - BSE") == "investment"
+    assert imap_sync.classify_financial_email("bsestar@bseindia.com", "BSE StAR MF Order Confirmation - Purchase") == "investment"
+    assert imap_sync.classify_financial_email("care@adityabirlacapital.com", "Statement of Account - Folio 1029384") == "investment"
+    assert imap_sync.classify_financial_email("noreply@quantmutual.com", "Units Allotted - Quant Small Cap Fund") == "investment"
+    assert imap_sync.classify_financial_email("rnt.helpdesk@linkintime.co.in", "Interim Dividend Payment Intimation") == "investment"
+    assert imap_sync.classify_financial_email("noreply@rbiretaildirect.org.in", "Sovereign Gold Bond (SGB) Allotment Confirmation") == "investment"
+    assert imap_sync.classify_financial_email("support@wintwealth.com", "Bond Coupon Payment Credited") == "investment"
     assert imap_sync.classify_financial_email("alerts@hdfcbank.net", "Rs. 2,450 debited via UPI") == "expense"
     assert imap_sync.classify_financial_email("offers@hdfcbank.net", "Pre-approved instant loan offer expires tonight!") is None
+    assert imap_sync.classify_financial_email("marketing@sbimf.com", "NFO Open - Invest Now in our New Thematic Fund!") is None
 
     # 2. HTML-only email extraction
     html_sample = "<html><style>.x{color:red}</style><body><p>SIP Allotted</p><table><tr><td>Fund</td><td>₹10,000</td></tr></table></body></html>"
@@ -1445,6 +1454,17 @@ def test_email_investment_sync_and_reconciliation():
     )
     ppfas_manual = next(r for r in rec_manual["rows"] if r["matched_id"] == 101)
     assert ppfas_manual["action"] == "Skip (Keep Manual)"
+
+    # 4b. Exchange (NSE/BSE) + Broker duplicate trade deduplication & cross-verification
+    exch_and_broker = [
+        {"name_or_symbol": "TCS", "type": "Equity", "platform": "NSE", "record_kind": "trade", "action": "BUY", "trade_date": "2026-11-20", "units": 5.0, "amount": 20000.0, "current_value": 20000.0, "_source_email": "NSE Daily Trade Alert"},
+        {"name_or_symbol": "TCS Ltd", "type": "Equity", "platform": "Zerodha", "record_kind": "trade", "action": "BUY", "trade_date": "2026-11-20", "units": 5.0, "amount": 20000.0, "current_value": 20000.0, "isin": "INE467B01029", "_source_email": "Zerodha Contract Note"},
+    ]
+    rec_xver = reconciliation_engine.reconcile_investments(exch_and_broker, existing_inv, existing_exp)
+    assert len(rec_xver["rows"]) == 1
+    assert rec_xver["rows"][0]["platform"] == "Zerodha"
+    assert rec_xver["rows"][0]["isin"] == "INE467B01029"
+    assert "Verified by NSE" in rec_xver["rows"][0]["match_reason"]
 
     # 5. Expense reconciliation + SIP debit logged under Insurance & Investments with explicit tag suggestion
     extracted_exp = pd.DataFrame([

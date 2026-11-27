@@ -169,12 +169,12 @@ INTENT_DIRECTORY: List[Dict[str, Any]] = [
     },
     {
         "group": "📌 Daily Money",
-        "task": "Scan Gmail for investment statements (CAS/NSDL/brokers) & bank alerts",
+        "task": "Scan Gmail for BSE/NSE, Mutual Fund AMC, CAS/NSDL & bank emails",
         "cta": "📩 Smart Email Sync →",
         "action": "navigate",
         "page": "transactions",
         "sub_tab": "📤 Import",
-        "keywords": "email sync scan gmail imap cams kfintech nsdl cdsl cas zerodha groww reconcile validate investment",
+        "keywords": "email sync scan gmail imap bse nse amc mutual fund cams kfintech nsdl cdsl cas zerodha groww linkintime rbi reconcile validate investment",
     },
     {
         "group": "📌 Daily Money",

@@ -414,13 +414,13 @@ def parse_investment_with_gemini(file_bytes, filename, api_key, pdf_password="",
         file_bytes = decrypt_pdf_bytes(file_bytes, pdf_password=pdf_password, extra_passwords=extra_passwords)
 
     prompt = """
-You are an expert Indian financial AI assistant. Your task is to extract investment holdings, SIP allotments, buy/sell contract notes, FD/NPS advices, or dividend credits from the provided broker/RTA/depository statement or email.
+You are an expert Indian financial AI assistant. Your task is to extract investment holdings, SIP/STP/SWP allotments, BSE/NSE daily trade alerts & funds/securities balance notices, broker contract notes, Mutual Fund AMC statements of account, Link Intime/RTA dividend or corporate action advices, RBI Retail Direct/SGB/bond advices, FD/NPS/EPF/ULIP statements from the provided document or email.
 The document may be a CAS/NSDL/CDSL PDF, CSV, Excel file, email text, or image. Extract the data into a strict JSON list of dictionaries.
 
 Each dictionary MUST have the following keys and data types:
-- "name_or_symbol": (string) The name of the stock, mutual fund scheme, ETF, FD, or asset.
-- "type": (string) One of: "Equity", "Mutual Funds", "Deposits", "Gold / SGB", "NPS / EPF / PPF", "Alternative Asset".
-- "platform": (string) The broker, RTA, bank, or platform (e.g. "Zerodha", "Groww", "CAMS", "NSDL", "ICICI Direct", "SBI"). If unknown, use "Generic Broker".
+- "name_or_symbol": (string) The name of the stock, mutual fund scheme, ETF, bond, FD, or asset.
+- "type": (string) One of: "Equity", "Mutual Funds", "Deposits", "Gold / SGB", "NPS / EPF / PPF", "Bonds / G-Sec", "ULIP / Insurance", "Alternative Asset".
+- "platform": (string) The exchange, broker, AMC, RTA, bank, or platform (e.g. "Zerodha", "Groww", "CAMS", "KFintech", "NSDL", "CDSL", "NSE", "BSE", "SBI MF", "HDFC MF", "PPFAS", "ICICI Direct", "RBI Retail Direct", "EPFO"). If unknown, use "Generic Broker".
 - "record_kind": (string) One of:
     * "snapshot" — full holding balance from a CAS, Demat, or portfolio valuation statement
     * "trade" — a single BUY, SELL, or SIP allotment / redemption confirmation

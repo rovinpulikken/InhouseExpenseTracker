@@ -1,5 +1,12 @@
 # Release Notes
 
+## v1.20.1 (2026-11-27)
+### Added — Expanded Email Coverage for BSE, NSE, Indian Mutual Fund AMCs, RTAs & Fixed-Income Platforms
+- **Exchanges & Clearing Corporations (`imap_sync.py`):** Added BSE (`bseindia`, `bsestar`, `bsealert`, `iccl`), NSE (`nseindia`, `nse.co.in`, `nsealert`, `nsccl`, `nseclearing`, `mfss`), MCX, and MSEI trade alerts, BSE StAR MF / NSE MFSS order confirmations, and Funds & Securities Balance statements.
+- **35+ Indian Mutual Fund Houses & Stock RTAs (`imap_sync.py`, `statement_parser.py`):** Added coverage for Aditya Birla Sun Life, Quant, Motilal Oswal, Canara Robeco, Franklin Templeton, Invesco, Edelweiss, Bandhan/IDFC, PGIM, Sundaram, HSBC, Baroda BNP Paribas, LIC MF, Union, Mahindra Manulife, WhiteOak, 360 ONE, Navi, Zerodha Fund House, JM Financial, Bajaj Finserv, Samco, NJ, Old Bridge, Helios, Quantum, ITI, Trust, Groww MF, Shriram AMC, plus stock registrars (`linkintime`, `mufg`, `bigshareonline`, `cameoindia`, `alankit`, `integratedindia`), RBI Retail Direct (SGBs/G-Secs/T-Bills), bond platforms (Wint Wealth, GoldenPi, IndiaBonds, Jiraaf, Grip, Stable Money), digital gold, ULIPs, ESOPs, and additional brokers (Dhan, Fyers, 5paisa, Scripbox, ETMoney, Dezerv, Geojit, SBI Sec, Axis Direct, Vested).
+- **Exchange-vs-Broker Trade Deduplication & Cross-Verification (`reconciliation_engine.py`):** Automatically merges duplicate equity/MF trades reported by both an exchange (NSE/BSE) and a broker/AMC on the same date (±1 day) into a single richer row marked `✅ Verified by NSE/BSE`, and expanded `BROKER_DEBIT_KEYWORDS` so bank debits for AMCs, BSE/NSE, bonds, and retirement accounts are categorized under `Insurance & Investments` with Portfolio tagging suggestions.
+- **Unit Tests (`test_app.py`):** Expanded `test_email_investment_sync_and_reconciliation` to verify BSE, NSE, AMC, Link Intime, RBI Retail Direct, Wint Wealth classification, NFO promo filtering, and NSE-vs-Zerodha cross-verification deduplication.
+
 ## v1.20.0 (2026-11-27)
 ### Added — Smart Email Sync & Cross-Validation for Investments and Expenses
 - **Fast Header-First IMAP Email Scanner (`imap_sync.py`):**
