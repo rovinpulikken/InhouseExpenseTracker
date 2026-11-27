@@ -444,58 +444,28 @@ def _render_import(current_user, user_family_id, view_mode: str) -> None:
                     st.session_state["parsed_statement_df"] = pd.concat(all_frames, ignore_index=True)
                     st.rerun()
 
-    # Email Sync expander
-    with st.expander("📩 Sync from Email (GPay / Amazon Pay / Bank Statements)"):
-        st.caption("Connect your Gmail with a 16-character Google App Password (configure permanently in **Settings → Integrations**).")
-        ec1, ec2 = st.columns(2)
-        with ec1:
-            sync_email = st.text_input("IMAP Email (Gmail)", value=current_user.get("imap_email") or "", key="imp_imap_email")
-            imap_days = st.slider("Look back (days)", 1, 30, 3, key="imp_imap_days")
-        with ec2:
-            sync_pwd = st.text_input("IMAP App Password", value=current_user.get("imap_app_password") or "", type="password", key="imp_imap_pwd")
-            email_pdf_pwd = st.text_input("Statement PDF Password", value=current_user.get("pdf_password") or "", type="password", key="imp_email_pdf_pwd")
+    # Smart Email Sync (Investments + Expenses — enabled only when IMAP is configured)
+    import imap_sync
+    import email_sync_ui
 
-        sb1, sb2 = st.columns(2)
-        with sb1:
-            if st.button("💾 Save Credentials", use_container_width=True, key="imp_save_imap"):
-                update_user_profile(current_user["username"], {
-                    "imap_email": sync_email.strip(),
-                    "imap_app_password": sync_pwd.strip().replace(" ", ""),
-                    "pdf_password": email_pdf_pwd.strip(),
-                })
-                st.session_state["user"]["imap_email"] = sync_email.strip()
-                st.session_state["user"]["imap_app_password"] = sync_pwd.strip().replace(" ", "")
-                st.session_state["user"]["pdf_password"] = email_pdf_pwd.strip()
-                st.toast("✅ Email sync credentials saved.")
-        with sb2:
-            if st.button("🚀 Start Email Sync", type="primary", use_container_width=True, key="imp_run_imap"):
-                gemini_api_key = data_layer.get_gemini_api_key(current_user)
-                if not gemini_api_key:
-                    st.error("Gemini API Key required. Add it in **Settings → Integrations**.")
-                elif not sync_email.strip() or not sync_pwd.strip():
-                    st.error("Enter IMAP Email and 16-character App Password.")
-                else:
-                    try:
-                        from imap_sync import fetch_recent_transaction_emails, parse_emails_to_dataframe
-                        with st.spinner("Scanning inbox..."):
-                            emails_list = fetch_recent_transaction_emails(sync_email.strip(), sync_pwd.strip().replace(" ", ""), days=imap_days)
-                        if not emails_list:
-                            st.warning(f"No payment emails found in the last {imap_days} days.")
-                        else:
-                            with st.spinner(f"AI parsing {len(emails_list)} email(s)..."):
-                                df_emails = parse_emails_to_dataframe(emails_list, gemini_api_key, email_pdf_pwd.strip())
-                            if df_emails is not None and not df_emails.empty:
-                                df_emails = _detect_and_flag_duplicates(df_emails, current_user["username"], view_mode, user_family_id)
-                                if "parsed_statement_df" in st.session_state:
-                                    st.session_state["parsed_statement_df"] = pd.concat([st.session_state["parsed_statement_df"], df_emails], ignore_index=True)
-                                else:
-                                    st.session_state["parsed_statement_df"] = df_emails
-                                st.toast("✅ Extracted email transactions for review.")
-                                st.rerun()
-                            else:
-                                st.warning("Could not extract any expenses from emails.")
-                    except Exception as e:
-                        st.error(f"Email Sync Error: {e}")
+    imap_ready = imap_sync.is_imap_configured(current_user)
+    if imap_ready:
+        with st.expander(
+            "📩 Smart Email Sync (Investments + Expenses)",
+            expanded=bool(st.session_state.get("_email_sync_preview")),
+        ):
+            email_sync_ui.render_smart_email_sync(
+                current_user=current_user,
+                user_family_id=user_family_id,
+                view_mode=view_mode,
+                default_scope="Both",
+                key_prefix="tx",
+            )
+    else:
+        st.caption(
+            "💡 Want 1-click inbox sync for bank alerts, CAMS/NSDL CAS & broker statements? "
+            "Configure Gmail IMAP once in **Settings → Integrations**."
+        )
 
     # Step 2 & 3: Review & Confirm
     if "parsed_statement_df" in st.session_state:

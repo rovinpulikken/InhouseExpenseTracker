@@ -169,6 +169,15 @@ INTENT_DIRECTORY: List[Dict[str, Any]] = [
     },
     {
         "group": "📌 Daily Money",
+        "task": "Scan Gmail for investment statements (CAS/NSDL/brokers) & bank alerts",
+        "cta": "📩 Smart Email Sync →",
+        "action": "navigate",
+        "page": "transactions",
+        "sub_tab": "📤 Import",
+        "keywords": "email sync scan gmail imap cams kfintech nsdl cdsl cas zerodha groww reconcile validate investment",
+    },
+    {
+        "group": "📌 Daily Money",
         "task": "View, search, edit, or delete past transactions",
         "cta": "📅 Go to Ledger →",
         "action": "navigate",

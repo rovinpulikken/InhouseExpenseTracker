@@ -1,5 +1,25 @@
 # Release Notes
 
+## v1.20.0 (2026-11-27)
+### Added — Smart Email Sync & Cross-Validation for Investments and Expenses
+- **Fast Header-First IMAP Email Scanner (`imap_sync.py`):**
+  - Upgraded inbox scanning to a 2-phase header-first fetch (`BODY.PEEK[HEADER.FIELDS ...]`) that skips already-reconciled `Message-ID`s logged in `email_sync_log` and downloads full bodies/attachments only for matched financial emails.
+  - Added Indian investment email classification covering CAMS, KFintech, NSDL, CDSL, MFCentral, Zerodha/Coin, Groww, Upstox, ICICI Direct, HDFC Sec, Angel One, Kuvera, INDmoney, AMC SIP allotments, contract notes, dividend advices, FD/NPS/EPF statements, plus existing bank/UPI/card expense alerts while filtering out promotional spam.
+  - Added stdlib HTML-to-text body fallback for HTML-only broker/AMC emails and support for PDF, CSV, and Excel attachments.
+- **Password-Protected CAS & Broker PDF Support (`statement_parser.py`):**
+  - Added shared `decrypt_pdf_bytes()` supporting both Bank/Card PDF passwords and separate CAS/Depository PDF passwords (`cas_pdf_password` in `Settings → Integrations`).
+  - Enhanced `parse_investment_with_gemini()` to classify extracted items as `snapshot`, `trade` (`BUY`/`SELL`/`SIP`), or `dividend`, extracting `isin`, `folio_number`, and `trade_date`.
+- **Cross-Validation & Reconciliation Engine (`reconciliation_engine.py`):**
+  - **3-Tier Holding Matching:** Matches extracted email holdings against `investments` via ISIN/Folio, normalized name, or fuzzy similarity, detecting `🟢 Matched`, `🟡 Update Needed (Drift)`, `🔵 New Holding`, `💰 Dividend / Interest` income suggestions, and non-destructive `Missing in CAS` audit alerts.
+  - **User-Controlled Drift Policy:** Lets users choose between *Update existing + add new* and *Add new only (keep existing manual)* as well as override any individual row's action; updates preserve user-configured `stop_loss_pct`, `target_profit_pct`, `market_cap`, and `sector_segment`.
+  - **Investment / SIP Debit Tagging:** Bank debits matching SIP/broker investment transfers are automatically categorized under `Insurance & Investments` with an explicit `Suggested Tag / Count Under` recommendation showing which Portfolio holding/asset class they map to.
+- **Uncluttered UI Integration (`email_sync_ui.py`, `views/transactions.py`, `views/portfolio.py`, `views/settings.py`):**
+  - Kept `🏠 Home` untouched and added zero new top-level navigation pages; Smart Email Sync is cleanly surfaced inside `Transactions → Import` and `Portfolio → Add / Import Holdings` and enabled **only** when Gmail IMAP is configured in `Settings → Integrations`.
+  - Added `CAS / Depository PDF Password` and `Clear Email Sync History` controls in `Settings → Integrations`.
+- **Database & Tests (`database.py`, `data_layer.py`, `test_app.py`):**
+  - Added idempotent migrations for `users.cas_pdf_password`, `investments.isin`, `investments.folio_number`, `investments.last_reconciled_at`, and the `email_sync_log` table, plus `apply_reconciled_investments()`.
+  - Added `test_email_investment_sync_and_reconciliation` verifying header classification, HTML extraction, IMAP gating, 3-tier matching, drift policy toggling, SIP debit tagging, and alert preservation on update.
+
 ## v1.19.0 (2026-11-21)
 ### Added — First-Time User Onboarding & 4-Layer Navigation Help System
 - **Layer 1 — 4-Step Interactive Welcome Tour (`onboarding.py`, `app.py`):**

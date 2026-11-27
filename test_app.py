@@ -1321,6 +1321,214 @@ def test_onboarding_state_and_navigation_guides():
     print("✅ First-time onboarding state, checklist & navigation guides test passed.")
 
 
+def test_email_investment_sync_and_reconciliation():
+    import imap_sync
+    import reconciliation_engine
+    from database import (
+        apply_reconciled_investments,
+        clear_email_sync_log,
+        get_last_email_sync_info,
+        get_processed_email_ids,
+        log_synced_emails,
+        update_user_profile,
+        authenticate_user,
+        create_user,
+    )
+
+    init_db()
+
+    # 1. Email header classification (investments, expenses, promo spam)
+    assert imap_sync.classify_financial_email("donotreply@camsonline.com", "Consolidated Account Statement (CAS) - Oct 2026") == "investment"
+    assert imap_sync.classify_financial_email("alerts@zerodha.com", "Daily Contract Note for Equity Trades") == "investment"
+    assert imap_sync.classify_financial_email("noreply@groww.in", "SIP Allotment Confirmation - Parag Parikh Flexi Cap") == "investment"
+    assert imap_sync.classify_financial_email("investor@itc.in", "Dividend Credit Advice for FY 2025-26") == "investment"
+    assert imap_sync.classify_financial_email("alerts@hdfcbank.net", "Rs. 2,450 debited via UPI") == "expense"
+    assert imap_sync.classify_financial_email("offers@hdfcbank.net", "Pre-approved instant loan offer expires tonight!") is None
+
+    # 2. HTML-only email extraction
+    html_sample = "<html><style>.x{color:red}</style><body><p>SIP Allotted</p><table><tr><td>Fund</td><td>₹10,000</td></tr></table></body></html>"
+    extracted = imap_sync.extract_text_from_html(html_sample)
+    assert "SIP Allotted" in extracted and "10,000" in extracted and ".x{color:red}" not in extracted
+
+    # 3. IMAP configuration gate
+    assert imap_sync.is_imap_configured({"imap_email": "", "imap_app_password": ""}) is False
+    assert imap_sync.is_imap_configured({"imap_email": "u@gmail.com", "imap_app_password": ""}) is False
+    assert imap_sync.is_imap_configured({"imap_email": "u@gmail.com", "imap_app_password": "abcd efgh ijkl mnop"}) is True
+
+    # 4. Investment reconciliation (ISIN match, fuzzy match, drift policy toggle, new holding, dividend, CAS audit)
+    existing_inv = pd.DataFrame([
+        {
+            "id": 101,
+            "platform": "Groww",
+            "investment_type": "Mutual Funds",
+            "investment_amount": 100000.0,
+            "current_value": 115000.0,
+            "units": 140.0,
+            "avg_buy_price": 714.28,
+            "description": "PPFAS Flexi Cap",
+            "resolved_name": "Parag Parikh Flexi Cap Fund",
+            "isin": "INF879O01027",
+            "folio_number": "1234567",
+            "stop_loss_pct": -12.0,
+            "target_profit_pct": 35.0,
+        },
+        {
+            "id": 102,
+            "platform": "Zerodha",
+            "investment_type": "Equity",
+            "investment_amount": 50000.0,
+            "current_value": 55000.0,
+            "units": 50.0,
+            "avg_buy_price": 1000.0,
+            "description": "HDFCBANK",
+            "resolved_name": "HDFC Bank Ltd",
+            "isin": "INE040A01034",
+            "folio_number": "",
+            "stop_loss_pct": -10.0,
+            "target_profit_pct": 25.0,
+        },
+        {
+            "id": 103,
+            "platform": "Groww",
+            "investment_type": "Mutual Funds",
+            "investment_amount": 30000.0,
+            "current_value": 34000.0,
+            "units": 100.0,
+            "avg_buy_price": 300.0,
+            "description": "Axis Bluechip Fund",
+            "resolved_name": "Axis Bluechip Fund Direct Growth",
+            "isin": "INF846K01DP8",
+            "folio_number": "999888",
+            "stop_loss_pct": 0.0,
+            "target_profit_pct": 0.0,
+        },
+    ])
+    existing_exp = pd.DataFrame([
+        {
+            "id": 501,
+            "expense_date": "2026-11-10",
+            "category": "Groceries & Provisions",
+            "description": "BigBasket Order",
+            "amount": 1850.0,
+            "transaction_type": "Expense",
+        }
+    ])
+
+    extracted_inv = [
+        # Drifted holding matched by ISIN
+        {"name_or_symbol": "Parag Parikh Flexi Cap Direct Plan Growth", "type": "Mutual Funds", "platform": "CAMS", "record_kind": "snapshot", "action": "HOLD", "isin": "INF879O01027", "units": 155.0, "amount": 110000.0, "current_value": 128000.0},
+        # Exact matched holding (no drift)
+        {"name_or_symbol": "HDFC Bank", "type": "Equity", "platform": "NSDL", "record_kind": "snapshot", "action": "HOLD", "isin": "INE040A01034", "units": 50.0, "amount": 50000.0, "current_value": 55200.0},
+        # Brand new holding
+        {"name_or_symbol": "HDFC Mid-Cap Opportunities Fund", "type": "Mutual Funds", "platform": "CAMS", "record_kind": "snapshot", "action": "HOLD", "isin": "INF179K01XQ0", "units": 84.2, "amount": 15000.0, "current_value": 15800.0},
+        # SIP trade confirmation (for cross-check with bank debit)
+        {"name_or_symbol": "Nifty 50 Index Fund", "type": "Mutual Funds", "platform": "Coin", "record_kind": "trade", "action": "SIP", "trade_date": "2026-11-15", "units": 40.0, "amount": 10000.0, "current_value": 10000.0},
+        # Dividend credit
+        {"name_or_symbol": "ITC Ltd", "type": "Equity", "platform": "NSDL", "record_kind": "dividend", "action": "DIVIDEND", "trade_date": "2026-11-12", "amount": 1450.0},
+    ]
+
+    rec_upd = reconciliation_engine.reconcile_investments(
+        extracted_inv, existing_inv, existing_exp, update_existing_default=True
+    )
+    assert rec_upd["summary"]["drift"] == 1
+    assert rec_upd["summary"]["matched"] == 1
+    assert rec_upd["summary"]["new"] == 2
+    assert rec_upd["summary"]["dividends"] == 1
+    # Axis Bluechip missing from 3-holding CAS snapshot should generate a non-destructive audit alert
+    assert any(a["kind"] == "missing_in_snapshot" for a in rec_upd["audit_alerts"])
+    ppfas_row = next(r for r in rec_upd["rows"] if r["matched_id"] == 101)
+    assert ppfas_row["action"] == "Update Existing"
+
+    # When user chooses Add-New-Only policy, drifted holding defaults to Skip (Keep Manual)
+    rec_manual = reconciliation_engine.reconcile_investments(
+        extracted_inv, existing_inv, existing_exp, update_existing_default=False
+    )
+    ppfas_manual = next(r for r in rec_manual["rows"] if r["matched_id"] == 101)
+    assert ppfas_manual["action"] == "Skip (Keep Manual)"
+
+    # 5. Expense reconciliation + SIP debit logged under Insurance & Investments with explicit tag suggestion
+    extracted_exp = pd.DataFrame([
+        {"date": "2026-11-10", "description": "BigBasket", "amount": 1850.0, "transaction_type": "Expense", "category": "Groceries & Provisions"},
+        {"date": "2026-11-15", "description": "ACH Debit ICCL Coin SIP", "amount": 10000.0, "transaction_type": "Expense", "category": "Miscellaneous"},
+        {"date": "2026-11-18", "description": "Swiggy Dinner", "amount": 650.0, "transaction_type": "Expense", "category": "Dining & Swiggy/Zomato"},
+    ])
+    rec_exp = reconciliation_engine.reconcile_expenses(
+        extracted_exp, existing_exp, investment_items=extracted_inv, existing_inv_df=existing_inv
+    )
+    assert len(rec_exp) == 3
+    bb_row = rec_exp[rec_exp["description"] == "BigBasket"].iloc[0]
+    assert bb_row["import"] == False and bb_row["status"].startswith("🟢")
+    sip_row = rec_exp[rec_exp["description"].str.contains("Coin SIP")].iloc[0]
+    assert sip_row["import"] == True
+    assert sip_row["category"] == "Insurance & Investments"
+    assert "Nifty 50 Index Fund" in sip_row["suggested_tag"]
+    assert "Insurance & Investments" in sip_row["suggested_tag"]
+
+    # 6. DB persistence: cas_pdf_password, email_sync_log, apply_reconciled_investments preserving alerts
+    create_user("sync_tester", "pass1234", "Sync Tester", role="Member", family_id=1)
+    assert update_user_profile("sync_tester", {"cas_pdf_password": "ABCDE1234F"}) is True
+    u_sync = authenticate_user("sync_tester", "pass1234")
+    assert u_sync["cas_pdf_password"] == "ABCDE1234F"
+
+    assert log_synced_emails("sync_tester", 1, [{"message_id": "<msg-1@cams>", "subject": "CAS", "email_kind": "investment", "items_extracted": 3}]) == 1
+    assert "<msg-1@cams>" in get_processed_email_ids("sync_tester")
+    assert get_last_email_sync_info("sync_tester")["total_emails"] == 1
+    assert clear_email_sync_log("sync_tester") == 1
+    assert get_processed_email_ids("sync_tester") == set()
+
+    # Insert an initial holding with stop-loss/target alerts, then reconcile update and verify alerts preserved
+    from database import batch_insert_investments, get_user_investments_df
+    batch_insert_investments([{
+        "name_or_symbol": "Parag Parikh Flexi Cap",
+        "type": "Mutual Funds",
+        "platform": "Groww",
+        "amount": 100000.0,
+        "current_value": 115000.0,
+        "units": 140.0,
+        "avg_buy_price": 714.28,
+        "stop_loss_pct": -12.5,
+        "target_profit_pct": 40.0,
+        "isin": "INF879O01027",
+    }], username="sync_tester", family_id=1)
+    inv_before = get_user_investments_df(username="sync_tester", family_id=1)
+    orig_id = int(inv_before.iloc[0]["id"])
+
+    res_apply = apply_reconciled_investments([
+        {
+            "operation": "update",
+            "matched_id": orig_id,
+            "units": 155.0,
+            "amount": 110000.0,
+            "current_value": 128000.0,
+            "avg_buy_price": 709.68,
+            "isin": "INF879O01027",
+            "folio_number": "1234567",
+        },
+        {
+            "operation": "insert",
+            "name_or_symbol": "HDFC Mid-Cap Opp",
+            "type": "Mutual Funds",
+            "platform": "CAMS",
+            "units": 84.2,
+            "amount": 15000.0,
+            "current_value": 15800.0,
+            "isin": "INF179K01XQ0",
+        },
+    ], username="sync_tester", family_id=1)
+    assert res_apply["updated"] == 1 and res_apply["inserted"] == 1
+
+    inv_after = get_user_investments_df(username="sync_tester", family_id=1)
+    assert len(inv_after) == 2
+    upd_rec = inv_after[inv_after["id"] == orig_id].iloc[0]
+    assert float(upd_rec["units"]) == 155.0
+    assert float(upd_rec["current_value"]) == 128000.0
+    # Stop-loss & target alerts strictly preserved!
+    assert float(upd_rec["stop_loss_pct"]) == -12.5
+    assert float(upd_rec["target_profit_pct"]) == 40.0
+
+    print("✅ Smart email investment sync, cross-validation & reconciliation test passed.")
+
+
 if __name__ == "__main__":
     try:
         test_strict_uploaded_date_enforcement()
@@ -1351,6 +1559,7 @@ if __name__ == "__main__":
         test_monthly_view_and_transaction_type_handling()
         test_mobile_ux_modules_and_reports_engine()
         test_onboarding_state_and_navigation_guides()
+        test_email_investment_sync_and_reconciliation()
         print("🎉 All test suite assertions passed successfully!")
     finally:
         if os.path.exists(database.DB_PATH):

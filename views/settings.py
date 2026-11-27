@@ -157,18 +157,28 @@ def _render_profile(current_user, is_super_admin: bool) -> None:
 
 def _render_integrations(current_user) -> None:
     st.markdown("#### 🔌 AI & Statement Integrations")
-    st.caption("Configure your Gemini API key, Gmail IMAP credentials, and default PDF statement password.")
+    st.caption("Configure your Gemini API key, Gmail IMAP credentials (unlocks Smart Email Sync in Import & Portfolio), and PDF statement passwords.")
     with st.form("set_integrations_form"):
         api_key = st.text_input("Gemini API Key", value=current_user.get("gemini_api_key") or "", type="password", help="Used for AI statement parsing, portfolio optimization, and advisory.")
         imap_email = st.text_input("Gmail Address (IMAP Sync)", value=current_user.get("imap_email") or "", placeholder="your.email@gmail.com")
         imap_pwd = st.text_input("Google App Password (16 chars)", value=current_user.get("imap_app_password") or "", type="password", help="Create at myaccount.google.com/apppasswords.")
-        pdf_pwd = st.text_input("Default Bank/Card PDF Password", value=current_user.get("pdf_password") or "", type="password")
+        p1, p2 = st.columns(2)
+        with p1:
+            pdf_pwd = st.text_input("Default Bank/Card PDF Password", value=current_user.get("pdf_password") or "", type="password")
+        with p2:
+            cas_pdf_pwd = st.text_input(
+                "CAS / Depository PDF Password",
+                value=current_user.get("cas_pdf_password") or "",
+                type="password",
+                help="Usually your PAN or CAMS/NSDL CAS password for unlocking investment PDFs.",
+            )
         if st.form_submit_button("💾 Save Integrations", type="primary", use_container_width=True):
             payload = {
                 "gemini_api_key": api_key.strip(),
                 "imap_email": imap_email.strip(),
                 "imap_app_password": imap_pwd.strip().replace(" ", ""),
                 "pdf_password": pdf_pwd.strip(),
+                "cas_pdf_password": cas_pdf_pwd.strip(),
             }
             if update_user_profile(current_user["username"], payload):
                 for k, v in payload.items():
@@ -176,6 +186,21 @@ def _render_integrations(current_user) -> None:
                 data_layer.invalidate_data_cache()
                 st.toast("✅ Integration settings saved!")
                 st.rerun()
+
+    import database
+    import imap_sync
+    if imap_sync.is_imap_configured(current_user):
+        sync_info = database.get_last_email_sync_info(current_user["username"])
+        with st.container(border=True):
+            st.markdown("##### 📩 Smart Email Sync Status")
+            if sync_info:
+                st.caption(f"Last synced: **{sync_info['last_synced']}** · **{sync_info['total_emails']}** email(s) logged.")
+                if st.button("🔄 Clear Email Sync History", key="set_clear_esync_log", help="Allows re-scanning previously processed emails."):
+                    cleared = database.clear_email_sync_log(current_user["username"])
+                    st.toast(f"Cleared {cleared} synced email record(s).")
+                    st.rerun()
+            else:
+                st.caption("Gmail IMAP is active! Open **Transactions → Import** or **Portfolio → Add / Import** to scan your inbox.")
 
 
 def _render_security(current_user) -> None:

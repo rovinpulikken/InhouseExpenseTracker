@@ -44,9 +44,29 @@ _dialog_deco = getattr(st, "dialog", None) or getattr(st, "experimental_dialog",
 
 
 def _add_holdings_body(current_user, user_family_id) -> None:
-    mode = ui.segmented_pills("Add Mode", ["📤 Import Statement", "✍️ Manual Entry"], key="port_add_mode", default="📤 Import Statement")
-    if mode == "📤 Import Statement":
+    import imap_sync
+    import email_sync_ui
+
+    imap_ready = imap_sync.is_imap_configured(current_user)
+    mode_opts = (
+        ["📤 Import Statement", "📩 Sync from Email", "✍️ Manual Entry"]
+        if imap_ready
+        else ["📤 Import Statement", "✍️ Manual Entry"]
+    )
+    mode = ui.segmented_pills("Add Mode", mode_opts, key="port_add_mode", default="📤 Import Statement")
+    if mode == "📩 Sync from Email":
+        view_mode = st.session_state.get("scope", {}).get("view", "Family")
+        email_sync_ui.render_smart_email_sync(
+            current_user=current_user,
+            user_family_id=user_family_id,
+            view_mode=view_mode,
+            default_scope="Investments",
+            key_prefix="port",
+        )
+    elif mode == "📤 Import Statement":
         st.caption("Upload broker CSV, Excel, PDF, or screenshot. Gemini AI extracts holdings automatically.")
+        if not imap_ready:
+            st.caption("💡 Configure Gmail IMAP in **Settings → Integrations** to unlock **📩 Sync from Email** for CAS & broker statements.")
         tpl = pd.DataFrame({
             "Stock Code / Name": ["HDFC Bank", "Nifty 50 Index Fund"],
             "Platform / Broker": ["Zerodha", "ICICI Direct"],
@@ -65,7 +85,13 @@ def _add_holdings_body(current_user, user_family_id) -> None:
             api_key = data_layer.get_gemini_api_key(current_user)
             with st.spinner("Parsing broker statement..."):
                 try:
-                    parsed_data = statement_parser.identify_and_parse_statement(uf.getvalue(), uf.name, api_key=api_key)
+                    parsed_data = statement_parser.identify_and_parse_statement(
+                        uf.getvalue(),
+                        uf.name,
+                        api_key=api_key,
+                        pdf_password=str(current_user.get("cas_pdf_password") or ""),
+                        extra_passwords=[str(current_user.get("pdf_password") or "")],
+                    )
                     if parsed_data:
                         import amfi_lookup
                         for inv_dict in parsed_data:

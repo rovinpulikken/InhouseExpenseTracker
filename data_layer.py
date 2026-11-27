@@ -355,3 +355,12 @@ def set_category_budget(*args, **kwargs) -> None:
     database.set_category_budget(*args, **kwargs)
     invalidate_data_cache()
 
+
+def apply_reconciled_investments(*args, **kwargs) -> Dict[str, int]:
+    if is_sandbox_mode():
+        return {"updated": 0, "inserted": 0, "skipped": 0}
+    res = database.apply_reconciled_investments(*args, **kwargs)
+    invalidate_data_cache()
+    return res
+
+

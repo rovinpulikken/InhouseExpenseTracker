@@ -641,6 +641,8 @@ def _run_db_migrations(cursor):
         cursor.execute("ALTER TABLE users ADD COLUMN imap_app_password TEXT")
     if "pdf_password" not in u_cols:
         cursor.execute("ALTER TABLE users ADD COLUMN pdf_password TEXT DEFAULT ''")
+    if "cas_pdf_password" not in u_cols:
+        cursor.execute("ALTER TABLE users ADD COLUMN cas_pdf_password TEXT DEFAULT ''")
     if "age" not in u_cols:
         cursor.execute("ALTER TABLE users ADD COLUMN age INTEGER DEFAULT 35")
     if "sex" not in u_cols:
@@ -761,6 +763,29 @@ def _run_db_migrations(cursor):
         cursor.execute("ALTER TABLE investments ADD COLUMN stop_loss_pct REAL DEFAULT 0.0")
     if "target_profit_pct" not in i_cols:
         cursor.execute("ALTER TABLE investments ADD COLUMN target_profit_pct REAL DEFAULT 0.0")
+    if "isin" not in i_cols:
+        cursor.execute("ALTER TABLE investments ADD COLUMN isin TEXT DEFAULT ''")
+    if "folio_number" not in i_cols:
+        cursor.execute("ALTER TABLE investments ADD COLUMN folio_number TEXT DEFAULT ''")
+    if "last_reconciled_at" not in i_cols:
+        cursor.execute("ALTER TABLE investments ADD COLUMN last_reconciled_at TIMESTAMP")
+
+    # 5b. Email Sync Log Table (prevents re-scanning already-reconciled emails)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS email_sync_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            family_id INTEGER DEFAULT 1,
+            message_id TEXT NOT NULL,
+            email_date TEXT DEFAULT '',
+            sender TEXT DEFAULT '',
+            subject TEXT DEFAULT '',
+            sync_scope TEXT DEFAULT 'both',
+            items_extracted INTEGER DEFAULT 0,
+            synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(username, message_id)
+        )
+    """)
         
     # 6. Debts Table
     cursor.execute("""
@@ -1199,7 +1224,7 @@ def authenticate_user(username: str, password_attempt: str) -> Optional[Dict[str
                u.gemini_api_key, u.age, u.sex, u.dob, u.address, u.city, u.state, u.country, u.income_range, 
                u.occupation, u.marital_status, u.risk_tolerance, u.email, u.security_question,
                u.imap_email, u.imap_app_password, u.pdf_password,
-               u.onboarding_completed, u.onboarding_checklist_dismissed
+               u.onboarding_completed, u.onboarding_checklist_dismissed, u.cas_pdf_password
         FROM users u
         LEFT JOIN families f ON u.family_id = f.id
         WHERE u.username = ?
@@ -1214,6 +1239,7 @@ def authenticate_user(username: str, password_attempt: str) -> Optional[Dict[str
         user_dict = dict(row)
         user_dict["onboarding_completed"] = int(user_dict.get("onboarding_completed") or 0)
         user_dict["onboarding_checklist_dismissed"] = int(user_dict.get("onboarding_checklist_dismissed") or 0)
+        user_dict["cas_pdf_password"] = user_dict.get("cas_pdf_password") or ""
     else:
         user_dict = {
             "id": row[0], "username": row[1], "password_hash": row[2], "full_name": row[3], "role": row[4],
@@ -1225,6 +1251,7 @@ def authenticate_user(username: str, password_attempt: str) -> Optional[Dict[str
             "imap_email": row[22] or "", "imap_app_password": row[23] or "", "pdf_password": row[24] or "",
             "onboarding_completed": int(row[25] or 0) if len(row) > 25 else 0,
             "onboarding_checklist_dismissed": int(row[26] or 0) if len(row) > 26 else 0,
+            "cas_pdf_password": (row[27] or "") if len(row) > 27 else "",
         }
     
     if verify_password(user_dict["password_hash"], password_attempt):
@@ -1293,7 +1320,7 @@ def update_user_profile(username: str, profile_data: dict) -> bool:
         update_fields = []
         params = []
         for key, value in profile_data.items():
-            if key in ["full_name", "age", "sex", "dob", "address", "city", "state", "country", "income_range", "occupation", "marital_status", "risk_tolerance", "gemini_api_key", "imap_email", "imap_app_password", "pdf_password"]:
+            if key in ["full_name", "age", "sex", "dob", "address", "city", "state", "country", "income_range", "occupation", "marital_status", "risk_tolerance", "gemini_api_key", "imap_email", "imap_app_password", "pdf_password", "cas_pdf_password"]:
                 update_fields.append(f"{key} = ?")
                 params.append(value)
                 
@@ -2058,8 +2085,8 @@ def batch_insert_investments(investments_list: List[Dict[str, Any]], username: s
     fid = int(family_id) if family_id is not None else None
     for inv in investments_list:
         cursor.execute("""
-            INSERT INTO investments (username, platform, investment_type, investment_amount, year_invested, current_value, family_id, units, avg_buy_price, market_cap, sector_segment, last_live_price, last_updated_at, description, resolved_name, stop_loss_pct, target_profit_pct)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?)
+            INSERT INTO investments (username, platform, investment_type, investment_amount, year_invested, current_value, family_id, units, avg_buy_price, market_cap, sector_segment, last_live_price, last_updated_at, description, resolved_name, stop_loss_pct, target_profit_pct, isin, folio_number, last_reconciled_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         """, (
             username, 
             inv.get("platform", "Unknown"), 
@@ -2076,7 +2103,9 @@ def batch_insert_investments(investments_list: List[Dict[str, Any]], username: s
             inv.get("name_or_symbol", inv.get("platform", "Unknown")),
             inv.get("resolved_name", ""),
             float(inv.get("stop_loss_pct", 0.0)),
-            float(inv.get("target_profit_pct", 0.0))
+            float(inv.get("target_profit_pct", 0.0)),
+            str(inv.get("isin", "") or "").strip().upper(),
+            str(inv.get("folio_number", "") or "").strip(),
         ))
         count += 1
     conn.commit()
@@ -2085,7 +2114,7 @@ def batch_insert_investments(investments_list: List[Dict[str, Any]], username: s
 
 def get_user_investments_df(username: Optional[str] = None, family_id: Optional[int] = 1) -> pd.DataFrame:
     conn = get_connection()
-    query = "SELECT id, username, platform, investment_type, investment_amount, year_invested, current_value, family_id, units, avg_buy_price, market_cap, sector_segment, last_live_price, last_updated_at, created_at, description, resolved_name, stop_loss_pct, target_profit_pct FROM investments"
+    query = "SELECT id, username, platform, investment_type, investment_amount, year_invested, current_value, family_id, units, avg_buy_price, market_cap, sector_segment, last_live_price, last_updated_at, created_at, description, resolved_name, stop_loss_pct, target_profit_pct, isin, folio_number, last_reconciled_at FROM investments"
     params = []
     if family_id is not None and family_id != 0:
         query += " WHERE family_id = ?"
@@ -2697,6 +2726,68 @@ def upsert_tax_deductions(username: str, family_id: int, financial_year: str,
     finally:
         conn.close()
 
+    conn = get_connection()
+    cursor = conn.cursor()
+    fid = int(family_id or 1)
+    to_insert: List[Dict[str, Any]] = []
+    try:
+        for item in actions:
+            op = str(item.get("operation") or "skip").lower()
+            if op == "update" and item.get("matched_id"):
+                inv_id = int(item["matched_id"])
+                new_units = float(item.get("units") or 0.0)
+                new_amount = float(item.get("amount") or 0.0)
+                new_val = float(item.get("current_value") or 0.0)
+                new_avg = float(item.get("avg_buy_price") or 0.0)
+                if new_avg <= 0 and new_units > 0 and new_amount > 0:
+                    new_avg = round(new_amount / new_units, 4)
+                isin = str(item.get("isin") or "").strip().upper()
+                folio = str(item.get("folio_number") or "").strip()
+                resolved_name = str(item.get("resolved_name") or "").strip()
+
+                # Only overwrite numeric fields if positive/authoritative, preserving user alerts
+                cursor.execute(
+                    """
+                    UPDATE investments
+                    SET units = CASE WHEN ? > 0 THEN ? ELSE units END,
+                        investment_amount = CASE WHEN ? > 0 THEN ? ELSE investment_amount END,
+                        current_value = CASE WHEN ? > 0 THEN ? ELSE current_value END,
+                        avg_buy_price = CASE WHEN ? > 0 THEN ? ELSE avg_buy_price END,
+                        isin = CASE WHEN ? != '' THEN ? ELSE isin END,
+                        folio_number = CASE WHEN ? != '' THEN ? ELSE folio_number END,
+                        resolved_name = CASE WHEN ? != '' AND (resolved_name IS NULL OR resolved_name = '') THEN ? ELSE resolved_name END,
+                        last_updated_at = CURRENT_TIMESTAMP,
+                        last_reconciled_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (
+                        new_units, new_units,
+                        new_amount, new_amount,
+                        new_val, new_val,
+                        new_avg, new_avg,
+                        isin, isin,
+                        folio, folio,
+                        resolved_name, resolved_name,
+                        inv_id,
+                    ),
+                )
+                summary["updated"] += 1
+            elif op == "insert":
+                to_insert.append(item)
+            else:
+                summary["skipped"] += 1
+
+        conn.commit()
+    finally:
+        conn.close()
+
+    if to_insert:
+        summary["inserted"] = batch_insert_investments(
+            to_insert, username=username, family_id=fid
+        )
+    return summary
+
+
 
 def get_tax_deductions(username: str, family_id: int, financial_year: str = "2025-26") -> dict:
     """Retrieve stored tax deduction data for a user and FY. Returns {} if not found."""
@@ -2770,6 +2861,68 @@ def upsert_capital_gains(username: str, family_id: int, financial_year: str,
         return False
     finally:
         conn.close()
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    fid = int(family_id or 1)
+    to_insert: List[Dict[str, Any]] = []
+    try:
+        for item in actions:
+            op = str(item.get("operation") or "skip").lower()
+            if op == "update" and item.get("matched_id"):
+                inv_id = int(item["matched_id"])
+                new_units = float(item.get("units") or 0.0)
+                new_amount = float(item.get("amount") or 0.0)
+                new_val = float(item.get("current_value") or 0.0)
+                new_avg = float(item.get("avg_buy_price") or 0.0)
+                if new_avg <= 0 and new_units > 0 and new_amount > 0:
+                    new_avg = round(new_amount / new_units, 4)
+                isin = str(item.get("isin") or "").strip().upper()
+                folio = str(item.get("folio_number") or "").strip()
+                resolved_name = str(item.get("resolved_name") or "").strip()
+
+                # Only overwrite numeric fields if positive/authoritative, preserving user alerts
+                cursor.execute(
+                    """
+                    UPDATE investments
+                    SET units = CASE WHEN ? > 0 THEN ? ELSE units END,
+                        investment_amount = CASE WHEN ? > 0 THEN ? ELSE investment_amount END,
+                        current_value = CASE WHEN ? > 0 THEN ? ELSE current_value END,
+                        avg_buy_price = CASE WHEN ? > 0 THEN ? ELSE avg_buy_price END,
+                        isin = CASE WHEN ? != '' THEN ? ELSE isin END,
+                        folio_number = CASE WHEN ? != '' THEN ? ELSE folio_number END,
+                        resolved_name = CASE WHEN ? != '' AND (resolved_name IS NULL OR resolved_name = '') THEN ? ELSE resolved_name END,
+                        last_updated_at = CURRENT_TIMESTAMP,
+                        last_reconciled_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (
+                        new_units, new_units,
+                        new_amount, new_amount,
+                        new_val, new_val,
+                        new_avg, new_avg,
+                        isin, isin,
+                        folio, folio,
+                        resolved_name, resolved_name,
+                        inv_id,
+                    ),
+                )
+                summary["updated"] += 1
+            elif op == "insert":
+                to_insert.append(item)
+            else:
+                summary["skipped"] += 1
+
+        conn.commit()
+    finally:
+        conn.close()
+
+    if to_insert:
+        summary["inserted"] = batch_insert_investments(
+            to_insert, username=username, family_id=fid
+        )
+    return summary
+
 
 
 def get_capital_gains(username: str, family_id: int, financial_year: str = "2025-26") -> dict:
@@ -2848,6 +3001,68 @@ def save_retirement_plan(username: str, family_id: int, plan_data: dict, plan_na
     finally:
         conn.close()
 
+    conn = get_connection()
+    cursor = conn.cursor()
+    fid = int(family_id or 1)
+    to_insert: List[Dict[str, Any]] = []
+    try:
+        for item in actions:
+            op = str(item.get("operation") or "skip").lower()
+            if op == "update" and item.get("matched_id"):
+                inv_id = int(item["matched_id"])
+                new_units = float(item.get("units") or 0.0)
+                new_amount = float(item.get("amount") or 0.0)
+                new_val = float(item.get("current_value") or 0.0)
+                new_avg = float(item.get("avg_buy_price") or 0.0)
+                if new_avg <= 0 and new_units > 0 and new_amount > 0:
+                    new_avg = round(new_amount / new_units, 4)
+                isin = str(item.get("isin") or "").strip().upper()
+                folio = str(item.get("folio_number") or "").strip()
+                resolved_name = str(item.get("resolved_name") or "").strip()
+
+                # Only overwrite numeric fields if positive/authoritative, preserving user alerts
+                cursor.execute(
+                    """
+                    UPDATE investments
+                    SET units = CASE WHEN ? > 0 THEN ? ELSE units END,
+                        investment_amount = CASE WHEN ? > 0 THEN ? ELSE investment_amount END,
+                        current_value = CASE WHEN ? > 0 THEN ? ELSE current_value END,
+                        avg_buy_price = CASE WHEN ? > 0 THEN ? ELSE avg_buy_price END,
+                        isin = CASE WHEN ? != '' THEN ? ELSE isin END,
+                        folio_number = CASE WHEN ? != '' THEN ? ELSE folio_number END,
+                        resolved_name = CASE WHEN ? != '' AND (resolved_name IS NULL OR resolved_name = '') THEN ? ELSE resolved_name END,
+                        last_updated_at = CURRENT_TIMESTAMP,
+                        last_reconciled_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (
+                        new_units, new_units,
+                        new_amount, new_amount,
+                        new_val, new_val,
+                        new_avg, new_avg,
+                        isin, isin,
+                        folio, folio,
+                        resolved_name, resolved_name,
+                        inv_id,
+                    ),
+                )
+                summary["updated"] += 1
+            elif op == "insert":
+                to_insert.append(item)
+            else:
+                summary["skipped"] += 1
+
+        conn.commit()
+    finally:
+        conn.close()
+
+    if to_insert:
+        summary["inserted"] = batch_insert_investments(
+            to_insert, username=username, family_id=fid
+        )
+    return summary
+
+
 def get_saved_retirement_plan(username: str, family_id: int, plan_name: str = "Last Run") -> Optional[Dict[str, Any]]:
     """
     Retrieves a saved retirement plan by name for a user.
@@ -2875,6 +3090,68 @@ def get_saved_retirement_plan(username: str, family_id: int, plan_name: str = "L
     finally:
         conn.close()
 
+    conn = get_connection()
+    cursor = conn.cursor()
+    fid = int(family_id or 1)
+    to_insert: List[Dict[str, Any]] = []
+    try:
+        for item in actions:
+            op = str(item.get("operation") or "skip").lower()
+            if op == "update" and item.get("matched_id"):
+                inv_id = int(item["matched_id"])
+                new_units = float(item.get("units") or 0.0)
+                new_amount = float(item.get("amount") or 0.0)
+                new_val = float(item.get("current_value") or 0.0)
+                new_avg = float(item.get("avg_buy_price") or 0.0)
+                if new_avg <= 0 and new_units > 0 and new_amount > 0:
+                    new_avg = round(new_amount / new_units, 4)
+                isin = str(item.get("isin") or "").strip().upper()
+                folio = str(item.get("folio_number") or "").strip()
+                resolved_name = str(item.get("resolved_name") or "").strip()
+
+                # Only overwrite numeric fields if positive/authoritative, preserving user alerts
+                cursor.execute(
+                    """
+                    UPDATE investments
+                    SET units = CASE WHEN ? > 0 THEN ? ELSE units END,
+                        investment_amount = CASE WHEN ? > 0 THEN ? ELSE investment_amount END,
+                        current_value = CASE WHEN ? > 0 THEN ? ELSE current_value END,
+                        avg_buy_price = CASE WHEN ? > 0 THEN ? ELSE avg_buy_price END,
+                        isin = CASE WHEN ? != '' THEN ? ELSE isin END,
+                        folio_number = CASE WHEN ? != '' THEN ? ELSE folio_number END,
+                        resolved_name = CASE WHEN ? != '' AND (resolved_name IS NULL OR resolved_name = '') THEN ? ELSE resolved_name END,
+                        last_updated_at = CURRENT_TIMESTAMP,
+                        last_reconciled_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (
+                        new_units, new_units,
+                        new_amount, new_amount,
+                        new_val, new_val,
+                        new_avg, new_avg,
+                        isin, isin,
+                        folio, folio,
+                        resolved_name, resolved_name,
+                        inv_id,
+                    ),
+                )
+                summary["updated"] += 1
+            elif op == "insert":
+                to_insert.append(item)
+            else:
+                summary["skipped"] += 1
+
+        conn.commit()
+    finally:
+        conn.close()
+
+    if to_insert:
+        summary["inserted"] = batch_insert_investments(
+            to_insert, username=username, family_id=fid
+        )
+    return summary
+
+
 def delete_saved_retirement_plan(username: str, family_id: int, plan_name: str = "Last Run") -> bool:
     """
     Deletes a saved retirement plan for a user.
@@ -2894,4 +3171,194 @@ def delete_saved_retirement_plan(username: str, family_id: int, plan_name: str =
         return False
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# EMAIL SYNC LOG & INVESTMENT RECONCILIATION HELPERS
+# ---------------------------------------------------------------------------
+def get_processed_email_ids(username: str) -> set:
+    """Return set of already-reconciled email Message-IDs for a user."""
+    if not username:
+        return set()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "SELECT message_id FROM email_sync_log WHERE username = ?",
+            (username.strip().lower(),),
+        )
+        return {str(r[0]) for r in cursor.fetchall() if r and r[0]}
+    except Exception as e:
+        print(f"get_processed_email_ids error: {e}")
+        return set()
+    finally:
+        conn.close()
+
+
+def get_last_email_sync_info(username: str) -> Optional[Dict[str, Any]]:
+    """Return the most recent email sync summary for display in Settings / Sync UI."""
+    if not username:
+        return None
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            """
+            SELECT MAX(synced_at) AS last_synced, COUNT(*) AS total_emails
+            FROM email_sync_log
+            WHERE username = ?
+            """,
+            (username.strip().lower(),),
+        )
+        row = cursor.fetchone()
+        if row and row[0]:
+            return {"last_synced": str(row[0]), "total_emails": int(row[1] or 0)}
+        return None
+    except Exception as e:
+        print(f"get_last_email_sync_info error: {e}")
+        return None
+    finally:
+        conn.close()
+
+
+def log_synced_emails(
+    username: str, family_id: int, records: List[Dict[str, Any]]
+) -> int:
+    """Record processed Message-IDs so subsequent scans skip already-reconciled emails."""
+    if not username or not records:
+        return 0
+    conn = get_connection()
+    cursor = conn.cursor()
+    logged = 0
+    uname = username.strip().lower()
+    fid = int(family_id or 1)
+    try:
+        for rec in records:
+            mid = str(rec.get("message_id") or "").strip()
+            if not mid:
+                continue
+            cursor.execute(
+                """
+                INSERT OR REPLACE INTO email_sync_log
+                    (username, family_id, message_id, email_date, sender, subject, sync_scope, items_extracted, synced_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                """,
+                (
+                    uname,
+                    fid,
+                    mid,
+                    str(rec.get("date") or "")[:64],
+                    str(rec.get("sender") or "")[:160],
+                    str(rec.get("subject") or "")[:240],
+                    str(rec.get("email_kind") or rec.get("sync_scope") or "both"),
+                    int(rec.get("items_extracted") or 0),
+                ),
+            )
+            logged += 1
+        conn.commit()
+        return logged
+    except Exception as e:
+        print(f"log_synced_emails error: {e}")
+        return logged
+    finally:
+        conn.close()
+
+
+def clear_email_sync_log(username: str) -> int:
+    """Clear stored Message-IDs for a user so older emails can be re-scanned."""
+    if not username:
+        return 0
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "DELETE FROM email_sync_log WHERE username = ?",
+            (username.strip().lower(),),
+        )
+        deleted = cursor.rowcount if cursor.rowcount and cursor.rowcount > 0 else 0
+        conn.commit()
+        return deleted
+    except Exception as e:
+        print(f"clear_email_sync_log error: {e}")
+        return 0
+    finally:
+        conn.close()
+
+
+def apply_reconciled_investments(
+    actions: List[Dict[str, Any]], username: str, family_id: int = 1
+) -> Dict[str, int]:
+    """
+    Apply user-approved investment reconciliation actions atomically:
+      - action == "update": updates units, investment_amount, current_value, avg_buy_price,
+        isin, folio_number, last_reconciled_at while strictly preserving user-configured
+        stop_loss_pct, target_profit_pct, market_cap, and sector_segment.
+      - action == "insert": inserts a new holding into `investments`.
+    Returns {"updated": int, "inserted": int, "skipped": int}.
+    """
+    summary = {"updated": 0, "inserted": 0, "skipped": 0}
+    if not actions:
+        return summary
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    fid = int(family_id or 1)
+    to_insert: List[Dict[str, Any]] = []
+    try:
+        for item in actions:
+            op = str(item.get("operation") or "skip").lower()
+            if op == "update" and item.get("matched_id"):
+                inv_id = int(item["matched_id"])
+                new_units = float(item.get("units") or 0.0)
+                new_amount = float(item.get("amount") or 0.0)
+                new_val = float(item.get("current_value") or 0.0)
+                new_avg = float(item.get("avg_buy_price") or 0.0)
+                if new_avg <= 0 and new_units > 0 and new_amount > 0:
+                    new_avg = round(new_amount / new_units, 4)
+                isin = str(item.get("isin") or "").strip().upper()
+                folio = str(item.get("folio_number") or "").strip()
+                resolved_name = str(item.get("resolved_name") or "").strip()
+
+                # Only overwrite numeric fields if positive/authoritative, preserving user alerts
+                cursor.execute(
+                    """
+                    UPDATE investments
+                    SET units = CASE WHEN ? > 0 THEN ? ELSE units END,
+                        investment_amount = CASE WHEN ? > 0 THEN ? ELSE investment_amount END,
+                        current_value = CASE WHEN ? > 0 THEN ? ELSE current_value END,
+                        avg_buy_price = CASE WHEN ? > 0 THEN ? ELSE avg_buy_price END,
+                        isin = CASE WHEN ? != '' THEN ? ELSE isin END,
+                        folio_number = CASE WHEN ? != '' THEN ? ELSE folio_number END,
+                        resolved_name = CASE WHEN ? != '' AND (resolved_name IS NULL OR resolved_name = '') THEN ? ELSE resolved_name END,
+                        last_updated_at = CURRENT_TIMESTAMP,
+                        last_reconciled_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (
+                        new_units, new_units,
+                        new_amount, new_amount,
+                        new_val, new_val,
+                        new_avg, new_avg,
+                        isin, isin,
+                        folio, folio,
+                        resolved_name, resolved_name,
+                        inv_id,
+                    ),
+                )
+                summary["updated"] += 1
+            elif op == "insert":
+                to_insert.append(item)
+            else:
+                summary["skipped"] += 1
+
+        conn.commit()
+    finally:
+        conn.close()
+
+    if to_insert:
+        summary["inserted"] = batch_insert_investments(
+            to_insert, username=username, family_id=fid
+        )
+    return summary
+
 

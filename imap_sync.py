@@ -1,170 +1,554 @@
-import imaplib
+"""
+Smart Header-First IMAP Email Scanner for FinCompass.
+
+Discovers and extracts both:
+  1. Investment emails & attachments (CAMS/KFintech CAS, NSDL/CDSL demat,
+     Zerodha/Coin, Groww, Upstox, ICICI Direct, HDFC Sec, Angel One, Kuvera,
+     INDmoney, AMC SIP allotments, contract notes, dividends, FD/NPS/EPF advices)
+  2. Expense & Income emails & attachments (GPay, Amazon Pay, UPI alerts,
+     bank debit/credit alerts, credit card statements)
+
+Uses a 2-phase header-first fetch to avoid downloading non-financial emails
+and skips already-reconciled Message-IDs logged in `email_sync_log`.
+"""
+
+import datetime
 import email
 from email.header import decode_header
-import datetime
+from html.parser import HTMLParser
+import imaplib
+import re
+from typing import Any, Dict, List, Optional, Set
 import pandas as pd
-import streamlit as st
-from statement_parser import parse_expense_statement_with_gemini
 
-def fetch_recent_transaction_emails(imap_username, imap_password, days=3):
+from statement_parser import (
+    parse_expense_statement_with_gemini,
+    parse_investment_with_gemini,
+)
+
+
+# ---------------------------------------------------------------------------
+# HTML -> CLEAN PLAIN TEXT (STDLIB ONLY)
+# ---------------------------------------------------------------------------
+class _HTMLTextExtractor(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self._chunks: List[str] = []
+        self._skip_depth = 0
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        t = tag.lower()
+        if t in ("script", "style", "head", "noscript"):
+            self._skip_depth += 1
+        elif t in ("br", "p", "div", "tr", "li", "h1", "h2", "h3", "h4"):
+            self._chunks.append("\n")
+        elif t in ("td", "th"):
+            self._chunks.append(" | ")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in ("script", "style", "head", "noscript") and self._skip_depth > 0:
+            self._skip_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0 and data:
+            self._chunks.append(data)
+
+    def get_text(self) -> str:
+        raw = "".join(self._chunks)
+        raw = re.sub(r"[ \t]+", " ", raw)
+        raw = re.sub(r"\n{3,}", "\n\n", raw)
+        return raw.strip()
+
+
+def extract_text_from_html(html_str: str) -> str:
+    """Convert an HTML-only email body into clean readable text."""
+    if not html_str:
+        return ""
+    parser = _HTMLTextExtractor()
+    try:
+        parser.feed(html_str)
+        parser.close()
+        return parser.get_text()
+    except Exception:
+        return re.sub(r"<[^>]+>", " ", html_str).strip()
+
+
+def _decode_mime_header(raw_val: Optional[str]) -> str:
+    if not raw_val:
+        return ""
+    parts = decode_header(raw_val)
+    decoded = []
+    for chunk, enc in parts:
+        if isinstance(chunk, bytes):
+            try:
+                decoded.append(chunk.decode(enc or "utf-8", errors="ignore"))
+            except Exception:
+                decoded.append(chunk.decode("utf-8", errors="ignore"))
+        else:
+            decoded.append(str(chunk))
+    return "".join(decoded).strip()
+
+
+# ---------------------------------------------------------------------------
+# FINANCIAL EMAIL CLASSIFIER (PURE & UNIT-TESTABLE)
+# ---------------------------------------------------------------------------
+INVESTMENT_SENDER_KEYWORDS = (
+    "camsonline", "cams", "kfintech", "karvy", "nsdl", "cdsl", "mfcentral",
+    "zerodha", "coin@", "groww", "upstox", "icicidirect", "hdfcsec",
+    "angelone", "angelbroking", "kotaksecurities", "kuvera", "indmoney",
+    "paytmmoney", "smallcase", "motilaloswal", "anandrathi", "sharekhan",
+    "sbimf", "hdfcfund", "icicipruamc", "nipponindiaim", "ppfas", "axismf",
+    "utimf", "miraeasset", "dspim", "kotakmf", "tatamutualfund", "amc",
+    "mutualfund", "epfindia", "npscra", "protean",
+)
+
+INVESTMENT_SUBJECT_KEYWORDS = (
+    "consolidated account statement", "cas statement", "e-cas", "ecas",
+    "demat", "holding statement", "portfolio statement", "portfolio valuation",
+    "contract note", "trade confirmation", "sip allotment", "sip execution",
+    "sip confirmation", "sip instalment", "sip installment", "units allotted",
+    "allotment advice", "redemption confirmation", "switch confirmation",
+    "dividend", "mutual fund", "folio", "sovereign gold bond", "sgb",
+    "fixed deposit advice", "fd advice", "fd renewal", "fd maturity",
+    "nps statement", "epf passbook", "ppf statement", "equity statement",
+    "capital gain", "annual holding", "monthly holding",
+)
+
+EXPENSE_SENDER_KEYWORDS = (
+    "googlepay", "amazonpay", "phonepe", "paytm", "cred.club", "razorpay",
+    "swiggy", "zomato", "uber", "ola", "bigbasket", "blinkit", "zepto",
+    "hdfcbank", "icicibank", "sbi.co.in", "axisbank", "kotak", "idfcfirst",
+    "indusind", "yesbank", "rblbank", "amex", "americanexpress", "citibank",
+)
+
+EXPENSE_SUBJECT_KEYWORDS = (
+    "debited", "credited", "paid", "payment alert", "transaction alert",
+    "upi transaction", "spent on", "credit card statement", "card statement",
+    "account statement", "bank statement", "order confirmed", "ordered",
+    "receipt for", "invoice", "bill payment", "e-statement", "estatement",
+    "auto-debit", "autodebit", "emi", "salary credited",
+)
+
+PROMO_EXCLUSION_KEYWORDS = (
+    "pre-approved", "pre approved", "apply now", "webinar", "newsletter",
+    "offer expires", "limited time offer", "win cashback", "refer & earn",
+    "refer and earn", "exclusive offer", "upgrade your card", "instant loan",
+    "personal loan offer", "market outlook", "weekly wrap", "morning brief",
+)
+
+SUPPORTED_ATTACHMENT_EXTS = (".pdf", ".csv", ".xlsx", ".xls")
+
+
+def classify_financial_email(sender: str, subject: str) -> Optional[str]:
     """
-    Connects to IMAP server and fetches recent emails from known payment providers.
-    Returns a list of dictionaries with date, subject, and body text.
+    Classify an email header into 'investment', 'expense', or None.
+    Filters out marketing/promotional noise while catching Indian brokers,
+    depositories, AMCs, dividend advices, UPI/bank alerts, and card statements.
+    """
+    s_low = (sender or "").lower()
+    sub_low = (subject or "").lower()
+    if not s_low and not sub_low:
+        return None
+
+    # Exclude obvious promotional/newsletter spam unless it clearly contains statement/confirmation
+    strong_doc_signals = (
+        "statement", "contract note", "allotment", "debited", "credited",
+        "dividend", "confirmation", "receipt", "transaction alert", "cas",
+    )
+    if any(p in sub_low for p in PROMO_EXCLUSION_KEYWORDS) and not any(
+        sig in sub_low for sig in strong_doc_signals
+    ):
+        return None
+
+    inv_subj = any(k in sub_low for k in INVESTMENT_SUBJECT_KEYWORDS)
+    inv_sender = any(k in s_low for k in INVESTMENT_SENDER_KEYWORDS)
+    if inv_subj:
+        return "investment"
+    if inv_sender and any(
+        k in sub_low
+        for k in (
+            "statement", "order", "executed", "bought", "sold", "sip",
+            "holding", "valuation", "summary", "credit", "allot", "redeem",
+            "confirmation", "dividend", "nav", "fund", "demat", "folio",
+        )
+    ):
+        return "investment"
+
+    exp_subj = any(k in sub_low for k in EXPENSE_SUBJECT_KEYWORDS)
+    exp_sender = any(k in s_low for k in EXPENSE_SENDER_KEYWORDS)
+    if exp_subj or (exp_sender and any(k in sub_low for k in ("alert", "rs.", "inr", "₹", "bill", "order"))):
+        return "expense"
+
+    return None
+
+
+def is_imap_configured(user_dict: Optional[Dict[str, Any]]) -> bool:
+    """Return True only when both Gmail IMAP email and app password are saved."""
+    if not user_dict:
+        return False
+    return bool(
+        str(user_dict.get("imap_email") or "").strip()
+        and str(user_dict.get("imap_app_password") or "").strip()
+    )
+
+
+# ---------------------------------------------------------------------------
+# TWO-PHASE HEADER-FIRST IMAP FETCHER
+# ---------------------------------------------------------------------------
+def fetch_financial_emails(
+    imap_username: str,
+    imap_password: str,
+    days: int = 30,
+    scope: str = "both",
+    skip_message_ids: Optional[Set[str]] = None,
+    max_scan: int = 200,
+    max_matched: int = 35,
+) -> Dict[str, Any]:
+    """
+    Connects to Gmail IMAP and performs a fast 2-phase scan:
+      Phase 1: Fetch headers only (FROM, SUBJECT, DATE, MESSAGE-ID) for recent emails.
+      Phase 2: Download full RFC822 body & attachments ONLY for matched, unseen financial emails.
+
+    Returns:
+      {
+        "emails": List[Dict],          # matched emails with email_kind='investment'|'expense'
+        "scanned_headers": int,        # total headers inspected
+        "skipped_synced": int,         # already-processed emails skipped
+      }
     """
     if not imap_username or not imap_password:
-        raise ValueError("IMAP email or app password is not configured in your profile.")
-        
+        raise ValueError("IMAP email or app password is not configured in Settings → Integrations.")
+
+    scope_norm = (scope or "both").strip().lower()
+    skip_ids = set(skip_message_ids or set())
+
     server = "imap.gmail.com"
     port = 993
-    
-    imap_username = (imap_username or "").strip()
-    imap_password = (imap_password or "").strip().replace(" ", "")
-    
+    imap_username = imap_username.strip()
+    imap_password = imap_password.strip().replace(" ", "")
+
     mail = imaplib.IMAP4_SSL(server, port)
-    mail.login(imap_username, imap_password)
-    mail.select("inbox")
-    
-    date_since = (datetime.date.today() - datetime.timedelta(days=days)).strftime("%d-%b-%Y")
-    
-    # Search for common payment providers
-    # In IMAP, OR is tricky. Let's just search by SUBJECT "paid" or "debited" or from google/amazon
-    # We will do a generic search for emails in the last N days and filter in Python to avoid IMAP dialect issues.
-    status, messages = mail.search(None, f'(SINCE {date_since})')
-    
-    if status != "OK":
-        return []
-        
-    email_ids = messages[0].split()
-    transaction_emails = []
-    
-    for e_id in email_ids[-50:]: # Process at most last 50 emails to avoid timeout
-        res, msg_data = mail.fetch(e_id, '(RFC822)')
-        if res != "OK":
-            continue
-            
-        for response_part in msg_data:
-            if isinstance(response_part, tuple):
-                msg = email.message_from_bytes(response_part[1])
-                subject, encoding = decode_header(msg.get("Subject", ""))[0]
-                if isinstance(subject, bytes):
-                    try:
-                        subject = subject.decode(encoding if encoding else "utf-8", errors="ignore")
-                    except:
-                        subject = str(subject)
-                        
-                sender = msg.get("From", "")
-                
-                # Check if it's a payment email
-                sender_lower = sender.lower()
-                subj_lower = subject.lower()
-                
-                is_payment = ("googlepay" in sender_lower or 
-                              "amazonpay" in sender_lower or 
-                              "paid" in subj_lower or 
-                              "debited" in subj_lower or 
-                              "transaction" in subj_lower or
-                              "ordered" in subj_lower or
-                              "statement" in subj_lower)
-                              
-                if not is_payment:
-                    continue
-                
-                def filename_attr(part):
-                    fname = part.get_filename()
-                    if fname:
-                        fname, enc = decode_header(fname)[0]
-                        if isinstance(fname, bytes):
-                            fname = fname.decode(enc if enc else 'utf-8', errors='ignore')
-                        return str(fname)
-                    return ""
-                
-                
-                # Extract body and attachments
-                body = ""
-                pdf_attachments = []
-                if msg.is_multipart():
-                    for part in msg.walk():
-                        content_type = part.get_content_type()
-                        content_disposition = str(part.get("Content-Disposition"))
-                        
-                        if content_type == "text/plain" and "attachment" not in content_disposition:
-                            try:
-                                if not body: # Prefer first text/plain part
-                                    body = part.get_payload(decode=True).decode()
-                            except:
-                                pass
-                        elif content_type == "application/pdf" or filename_attr(part).lower().endswith(".pdf"):
-                            try:
-                                pdf_bytes = part.get_payload(decode=True)
-                                fname = filename_attr(part) or "statement.pdf"
-                                pdf_attachments.append({"filename": fname, "bytes": pdf_bytes})
-                            except:
-                                pass
-                else:
-                    try:
-                        body = msg.get_payload(decode=True).decode()
-                    except:
-                        pass
-                
-                if body or pdf_attachments:
-                    transaction_emails.append({
-                        "subject": subject,
-                        "sender": sender,
-                        "date": msg.get("Date"),
-                        "body": body,
-                        "pdf_attachments": pdf_attachments
-                    })
-                    
-    mail.logout()
-    return transaction_emails
+    try:
+        mail.login(imap_username, imap_password)
+        mail.select("inbox", readonly=True)
+
+        date_since = (datetime.date.today() - datetime.timedelta(days=int(days))).strftime("%d-%b-%Y")
+        status, messages = mail.search(None, f"(SINCE {date_since})")
+        if status != "OK" or not messages or not messages[0]:
+            return {"emails": [], "scanned_headers": 0, "skipped_synced": 0}
+
+        email_ids = messages[0].split()[-max_scan:]
+        matched_meta: List[Dict[str, Any]] = []
+        skipped_synced = 0
+
+        # Phase 1: Lightweight header-only scan
+        for e_id in reversed(email_ids):
+            if len(matched_meta) >= max_matched:
+                break
+            res, hdr_data = mail.fetch(
+                e_id, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)])"
+            )
+            if res != "OK" or not hdr_data:
+                continue
+            raw_hdr = None
+            for part in hdr_data:
+                if isinstance(part, tuple) and len(part) > 1:
+                    raw_hdr = part[1]
+                    break
+            if not raw_hdr:
+                continue
+
+            hdr_msg = email.message_from_bytes(raw_hdr)
+            msg_id = str(hdr_msg.get("Message-ID") or "").strip()
+            if not msg_id:
+                msg_id = f"imap-{e_id.decode('utf-8', errors='ignore')}-{hdr_msg.get('Date', '')}"
+
+            if msg_id in skip_ids:
+                skipped_synced += 1
+                continue
+
+            sender = _decode_mime_header(hdr_msg.get("From", ""))
+            subject = _decode_mime_header(hdr_msg.get("Subject", ""))
+            kind = classify_financial_email(sender, subject)
+            if not kind:
+                continue
+            if scope_norm == "investments" and kind != "investment":
+                continue
+            if scope_norm == "expenses" and kind != "expense":
+                continue
+
+            matched_meta.append({
+                "e_id": e_id,
+                "message_id": msg_id,
+                "sender": sender,
+                "subject": subject,
+                "date": str(hdr_msg.get("Date") or ""),
+                "email_kind": kind,
+            })
+
+        # Phase 2: Download full payload ONLY for matched emails
+        results: List[Dict[str, Any]] = []
+        for meta in matched_meta:
+            res, msg_data = mail.fetch(meta["e_id"], "(BODY.PEEK[])")
+            if res != "OK" or not msg_data:
+                continue
+            raw_body = None
+            for part in msg_data:
+                if isinstance(part, tuple) and len(part) > 1:
+                    raw_body = part[1]
+                    break
+            if not raw_body:
+                continue
+
+            msg = email.message_from_bytes(raw_body)
+            plain_body = ""
+            html_body = ""
+            attachments: List[Dict[str, Any]] = []
+
+            if msg.is_multipart():
+                for part in msg.walk():
+                    ctype = (part.get_content_type() or "").lower()
+                    cdisp = str(part.get("Content-Disposition") or "").lower()
+                    fname = _decode_mime_header(part.get_filename())
+                    fname_low = fname.lower()
+
+                    is_supported_att = (
+                        any(fname_low.endswith(ext) for ext in SUPPORTED_ATTACHMENT_EXTS)
+                        or ctype in (
+                            "application/pdf",
+                            "text/csv",
+                            "application/vnd.ms-excel",
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        )
+                    )
+                    if is_supported_att:
+                        payload = part.get_payload(decode=True)
+                        if payload:
+                            if not fname:
+                                ext = ".pdf" if "pdf" in ctype else (".csv" if "csv" in ctype else ".xlsx")
+                                fname = f"statement{ext}"
+                            attachments.append({"filename": fname, "bytes": payload})
+                    elif ctype == "text/plain" and "attachment" not in cdisp and not plain_body:
+                        payload = part.get_payload(decode=True)
+                        if payload:
+                            charset = part.get_content_charset() or "utf-8"
+                            plain_body = payload.decode(charset, errors="ignore")
+                    elif ctype == "text/html" and "attachment" not in cdisp and not html_body:
+                        payload = part.get_payload(decode=True)
+                        if payload:
+                            charset = part.get_content_charset() or "utf-8"
+                            html_body = payload.decode(charset, errors="ignore")
+            else:
+                payload = msg.get_payload(decode=True)
+                if payload:
+                    charset = msg.get_content_charset() or "utf-8"
+                    text = payload.decode(charset, errors="ignore")
+                    if (msg.get_content_type() or "").lower() == "text/html":
+                        html_body = text
+                    else:
+                        plain_body = text
+
+            body_text = plain_body.strip() if plain_body.strip() else extract_text_from_html(html_body)
+            # Cap very verbose email bodies so Gemini prompts stay fast and focused
+            if len(body_text) > 12000:
+                body_text = body_text[:12000]
+
+            if body_text or attachments:
+                results.append({
+                    "message_id": meta["message_id"],
+                    "subject": meta["subject"],
+                    "sender": meta["sender"],
+                    "date": meta["date"],
+                    "email_kind": meta["email_kind"],
+                    "body": body_text,
+                    "attachments": attachments,
+                    # Legacy key alias
+                    "pdf_attachments": [a for a in attachments if a["filename"].lower().endswith(".pdf")],
+                })
+
+        return {
+            "emails": results,
+            "scanned_headers": len(email_ids),
+            "skipped_synced": skipped_synced,
+        }
+    finally:
+        try:
+            mail.logout()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# UNIFIED AI EXTRACTION (INVESTMENTS + EXPENSES)
+# ---------------------------------------------------------------------------
+def parse_financial_emails(
+    emails_list: List[Dict[str, Any]],
+    api_key: str,
+    pdf_password: str = "",
+    cas_pdf_password: str = "",
+) -> Dict[str, Any]:
+    """
+    Routes classified financial emails to investment and/or expense AI parsers.
+    Attempts both CAS and Bank PDF passwords on encrypted attachments.
+    """
+    inv_items: List[Dict[str, Any]] = []
+    exp_items: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+    processed_emails: List[Dict[str, Any]] = []
+
+    if not emails_list:
+        return {
+            "investments": [],
+            "expenses_df": pd.DataFrame(),
+            "processed_emails": [],
+            "warnings": [],
+        }
+
+    inv_emails = [e for e in emails_list if e.get("email_kind") == "investment"]
+    exp_emails = [e for e in emails_list if e.get("email_kind") != "investment"]
+
+    # 1. Investment emails — attachments first (CAS/Demat/Contract PDFs/CSVs), then body text
+    inv_text_blocks: List[str] = []
+    for idx, e in enumerate(inv_emails):
+        email_extracted = 0
+        atts = e.get("attachments") or e.get("pdf_attachments") or []
+        for att in atts:
+            try:
+                parsed = parse_investment_with_gemini(
+                    file_bytes=att["bytes"],
+                    filename=att["filename"],
+                    api_key=api_key,
+                    pdf_password=cas_pdf_password,
+                    extra_passwords=[pdf_password],
+                )
+                if parsed:
+                    for row in parsed:
+                        row["_source_email"] = e.get("subject", "")[:80]
+                        row["_source_file"] = f"Email: {att['filename']}"
+                        row["_message_id"] = e.get("message_id", "")
+                    inv_items.extend(parsed)
+                    email_extracted += len(parsed)
+            except Exception as ex:
+                warnings.append(f"Investment attachment '{att['filename']}' ({e.get('subject', '')[:45]}): {ex}")
+
+        if e.get("body") and (not atts or email_extracted == 0):
+            inv_text_blocks.append(
+                f"--- INVESTMENT EMAIL {idx + 1} ---\n"
+                f"Date: {e.get('date', '')}\nSender: {e.get('sender', '')}\n"
+                f"Subject: {e.get('subject', '')}\nBody:\n{e['body']}\n"
+            )
+        processed_emails.append({
+            "message_id": e.get("message_id", ""),
+            "date": e.get("date", ""),
+            "sender": e.get("sender", ""),
+            "subject": e.get("subject", ""),
+            "email_kind": "investment",
+            "items_extracted": email_extracted,
+        })
+
+    if inv_text_blocks:
+        combined_inv = "\n".join(inv_text_blocks)
+        try:
+            parsed_inv_txt = parse_investment_with_gemini(
+                file_bytes=combined_inv.encode("utf-8"),
+                filename="investment_emails.txt",
+                api_key=api_key,
+            )
+            if parsed_inv_txt:
+                for row in parsed_inv_txt:
+                    row.setdefault("_source_file", "Email Body (Investment)")
+                inv_items.extend(parsed_inv_txt)
+        except Exception as ex:
+            warnings.append(f"Investment email text parsing failed: {ex}")
+
+    # Enrich AMFI numeric scheme codes if any
+    if inv_items:
+        try:
+            import amfi_lookup
+            for row in inv_items:
+                cand = row.get("name_or_symbol") or row.get("platform")
+                if cand and str(cand).strip().isdigit():
+                    res = amfi_lookup.resolve_amfi_code(str(cand).strip())
+                    if res:
+                        row["resolved_name"] = res.get("name", "")
+                        if not row.get("sector_segment"):
+                            row["sector_segment"] = res.get("category", "")
+        except Exception:
+            pass
+
+    # 2. Expense / Income emails — body text batch + attachments
+    exp_text_blocks: List[str] = []
+    for idx, e in enumerate(exp_emails):
+        email_extracted = 0
+        atts = e.get("attachments") or e.get("pdf_attachments") or []
+        for att in atts:
+            try:
+                parsed_att = parse_expense_statement_with_gemini(
+                    file_bytes=att["bytes"],
+                    filename=att["filename"],
+                    api_key=api_key,
+                    pdf_password=pdf_password,
+                    extra_passwords=[cas_pdf_password],
+                )
+                if parsed_att:
+                    for row in parsed_att:
+                        row["_source_file"] = f"Email: {att['filename']}"
+                    exp_items.extend(parsed_att)
+                    email_extracted += len(parsed_att)
+            except Exception as ex:
+                warnings.append(f"Bank/Card attachment '{att['filename']}': {ex}")
+
+        if e.get("body"):
+            exp_text_blocks.append(
+                f"--- EMAIL {idx + 1} ---\n"
+                f"Date: {e.get('date', '')}\nSender: {e.get('sender', '')}\n"
+                f"Subject: {e.get('subject', '')}\nBody:\n{e['body']}\n"
+            )
+        processed_emails.append({
+            "message_id": e.get("message_id", ""),
+            "date": e.get("date", ""),
+            "sender": e.get("sender", ""),
+            "subject": e.get("subject", ""),
+            "email_kind": "expense",
+            "items_extracted": email_extracted,
+        })
+
+    if exp_text_blocks:
+        combined_exp = "\n".join(exp_text_blocks)
+        try:
+            parsed_exp_txt = parse_expense_statement_with_gemini(
+                file_bytes=combined_exp.encode("utf-8"),
+                filename="email_sync.csv",
+                api_key=api_key,
+            )
+            if parsed_exp_txt:
+                for row in parsed_exp_txt:
+                    row.setdefault("_source_file", "IMAP Sync")
+                exp_items.extend(parsed_exp_txt)
+        except Exception as ex:
+            warnings.append(f"Expense email text parsing failed: {ex}")
+
+    exp_df = pd.DataFrame(exp_items)
+    if not exp_df.empty and "_source_file" not in exp_df.columns:
+        exp_df["_source_file"] = "IMAP Sync"
+
+    return {
+        "investments": inv_items,
+        "expenses_df": exp_df,
+        "processed_emails": processed_emails,
+        "warnings": warnings,
+    }
+
+
+# ---------------------------------------------------------------------------
+# BACKWARDS-COMPATIBLE WRAPPERS
+# ---------------------------------------------------------------------------
+def fetch_recent_transaction_emails(imap_username, imap_password, days=3):
+    res = fetch_financial_emails(imap_username, imap_password, days=days, scope="expenses")
+    return res["emails"]
+
 
 def parse_emails_to_dataframe(emails_list, api_key, pdf_password=""):
-    """
-    Passes the combined email text and any PDF attachments to Gemini to parse into structured transactions.
-    """
-    if not emails_list:
-        return pd.DataFrame()
-        
-    all_parsed = []
-        
-    # Combine emails into a single text block to send to Gemini
-    combined_text = ""
-    for i, e in enumerate(emails_list):
-        if e['body']:
-            combined_text += f"\n--- EMAIL {i+1} ---\n"
-            combined_text += f"Date: {e['date']}\nSender: {e['sender']}\nSubject: {e['subject']}\nBody:\n{e['body']}\n"
-        
-    # We use a dummy CSV filename so statement_parser sets mime_type='text/csv' but it processes plain text just fine
-    if combined_text:
-        dummy_filename = "email_sync.csv"
-        try:
-            parsed_json = parse_expense_statement_with_gemini(
-                file_bytes=combined_text.encode('utf-8'),
-                filename=dummy_filename,
-                api_key=api_key,
-                pdf_password=""
-            )
-            if parsed_json:
-                all_parsed.extend(parsed_json)
-        except Exception as e:
-            print(f"Error parsing email text: {e}")
-            
-    # Process PDF attachments
-    for e in emails_list:
-        for attachment in e.get("pdf_attachments", []):
-            try:
-                parsed_pdf = parse_expense_statement_with_gemini(
-                    file_bytes=attachment["bytes"],
-                    filename=attachment["filename"],
-                    api_key=api_key,
-                    pdf_password=pdf_password
-                )
-                if parsed_pdf:
-                    all_parsed.extend(parsed_pdf)
-            except Exception as ex:
-                print(f"Error parsing PDF attachment {attachment['filename']}: {ex}")
-    
-    df = pd.DataFrame(all_parsed)
-    if not df.empty:
-        df["_source_file"] = "IMAP Sync"
-    return df
+    res = parse_financial_emails(emails_list, api_key=api_key, pdf_password=pdf_password)
+    return res["expenses_df"]

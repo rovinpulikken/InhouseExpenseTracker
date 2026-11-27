@@ -46,6 +46,9 @@ def sandbox_get_user_investments_df(username, view_mode="Personal", family_id=No
             "resolved_name": "UTI Nifty 50 Index Fund",
             "stop_loss_pct": -15.0,
             "target_profit_pct": 30.0,
+            "isin": "INF789F1AUV1",
+            "folio_number": "SB-1001",
+            "last_reconciled_at": "2026-08-15",
             # Legacy compatibility aliases
             "investment_name": "Nifty 50 Index",
             "broker_name": "Zerodha",
@@ -78,6 +81,9 @@ def sandbox_get_user_investments_df(username, view_mode="Personal", family_id=No
             "resolved_name": "SBI Fixed Deposit",
             "stop_loss_pct": 0.0,
             "target_profit_pct": 0.0,
+            "isin": "",
+            "folio_number": "FD-2002",
+            "last_reconciled_at": "2026-08-15",
             # Legacy compatibility aliases
             "investment_name": "Fixed Deposit",
             "broker_name": "SBI",

@@ -347,16 +347,57 @@ def _call_gemini_rest(api_key, prompt_text, file_bytes=None, mime_type=None):
         raise last_error
 
 
-def parse_investment_with_gemini(file_bytes, filename, api_key):
+def decrypt_pdf_bytes(file_bytes, pdf_password="", extra_passwords=None):
     """
-    Parses any investment statement using Gemini REST API (no SDK dependency).
+    Decrypt a password-protected PDF using one or more candidate passwords.
+    Returns original bytes unchanged if the PDF is not encrypted.
+    Raises ValueError if encrypted and none of the candidate passwords succeed.
     """
-    
+    import pypdf
+
+    candidates = []
+    for p in ([pdf_password] + list(extra_passwords or [])):
+        p_str = str(p or "").strip()
+        if p_str and p_str not in candidates:
+            candidates.append(p_str)
+    # Also try empty string for owner-only encrypted PDFs
+    candidates.append("")
+
+    try:
+        reader = pypdf.PdfReader(io.BytesIO(file_bytes))
+    except Exception:
+        return file_bytes
+
+    if not reader.is_encrypted:
+        return file_bytes
+
+    for pwd in candidates:
+        try:
+            res = reader.decrypt(pwd)
+            if res != 0:
+                writer = pypdf.PdfWriter()
+                for page in reader.pages:
+                    writer.add_page(page)
+                out = io.BytesIO()
+                writer.write(out)
+                return out.getvalue()
+        except Exception:
+            continue
+
+    raise ValueError("PDF is password-protected and could not be unlocked with your saved Bank or CAS PDF passwords.")
+
+
+def parse_investment_with_gemini(file_bytes, filename, api_key, pdf_password="", extra_passwords=None):
+    """
+    Parses any investment statement, CAS PDF, contract note, SIP allotment, or dividend email
+    using Gemini REST API (no SDK dependency). Supports encrypted PDFs.
+    """
     # Determine MIME type
     mime_type, _ = mimetypes.guess_type(filename)
     if not mime_type:
         fl = filename.lower()
         if fl.endswith('.csv'):    mime_type = 'text/csv'
+        elif fl.endswith('.txt'):  mime_type = 'text/plain'
         elif fl.endswith('.pdf'):  mime_type = 'application/pdf'
         elif fl.endswith('.xlsx'): mime_type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         elif fl.endswith('.xls'):  mime_type = 'application/vnd.ms-excel'
@@ -369,23 +410,35 @@ def parse_investment_with_gemini(file_bytes, filename, api_key):
         elif fl.endswith('.heic'): mime_type = 'image/heic'
         else: mime_type = 'application/octet-stream'
 
+    if filename.lower().endswith('.pdf'):
+        file_bytes = decrypt_pdf_bytes(file_bytes, pdf_password=pdf_password, extra_passwords=extra_passwords)
+
     prompt = """
-You are an expert financial AI assistant. Your task is to extract investment holdings from the provided broker statement or portfolio document.
-The document may be an image, PDF, CSV, or Excel file. Extract the data into a strict JSON list of dictionaries.
+You are an expert Indian financial AI assistant. Your task is to extract investment holdings, SIP allotments, buy/sell contract notes, FD/NPS advices, or dividend credits from the provided broker/RTA/depository statement or email.
+The document may be a CAS/NSDL/CDSL PDF, CSV, Excel file, email text, or image. Extract the data into a strict JSON list of dictionaries.
 
 Each dictionary MUST have the following keys and data types:
-- "name_or_symbol": (string) The name of the stock, mutual fund, or asset.
-- "type": (string) The asset type (e.g., "Equity", "Mutual Funds", "Deposits", "Alternative Asset").
-- "platform": (string) The broker or platform name. If unknown, use "Generic Broker".
-- "amount": (float) The total invested amount or cost.
-- "units": (float) The total quantity or units held.
-- "avg_buy_price": (float) The average purchase price.
-- "current_value": (float) The TOTAL current market value. Multiply units by CMP if only CMP is given.
+- "name_or_symbol": (string) The name of the stock, mutual fund scheme, ETF, FD, or asset.
+- "type": (string) One of: "Equity", "Mutual Funds", "Deposits", "Gold / SGB", "NPS / EPF / PPF", "Alternative Asset".
+- "platform": (string) The broker, RTA, bank, or platform (e.g. "Zerodha", "Groww", "CAMS", "NSDL", "ICICI Direct", "SBI"). If unknown, use "Generic Broker".
+- "record_kind": (string) One of:
+    * "snapshot" — full holding balance from a CAS, Demat, or portfolio valuation statement
+    * "trade" — a single BUY, SELL, or SIP allotment / redemption confirmation
+    * "dividend" — a dividend or interest credit payout advice
+- "action": (string) One of: "HOLD", "BUY", "SELL", "SIP", "DIVIDEND".
+- "trade_date": (string) Relevant date or statement as-of date in "YYYY-MM-DD" format (empty string if unknown).
+- "isin": (string) 12-character ISIN code (e.g. "INF879O01027") if present, else "".
+- "folio_number": (string) Folio or account/demat number if present, else "".
+- "amount": (float) Total invested amount / cost / trade value / dividend amount.
+- "units": (float) Total quantity or units held (or units bought/allotted for trades).
+- "avg_buy_price": (float) Average purchase price or NAV / execution price.
+- "current_value": (float) TOTAL current market value (for snapshots: multiply units by NAV/CMP if only per-unit price is given; for trades: set equal to amount if current value is not listed).
 
 Rules:
 1. Return ONLY the JSON array. No markdown, no explanations.
 2. If any numeric value is missing, use 0.0.
-3. Clean all numbers (remove commas, currency symbols).
+3. Clean all numbers (remove commas, currency symbols like ₹ or Rs.).
+4. Skip promotional emails or zero-value summary header rows.
 """
     raw_text = _call_gemini_rest(api_key, prompt, file_bytes=file_bytes, mime_type=mime_type)
     parsed_json = json.loads(raw_text)
@@ -394,7 +447,7 @@ Rules:
     return parsed_json
 
 
-def identify_and_parse_statement(file_bytes, filename, api_key=None):
+def identify_and_parse_statement(file_bytes, filename, api_key=None, pdf_password="", extra_passwords=None):
     """
     Attempts to identify the statement type and route to the correct parser.
     Uses Gemini API if the key is provided, falling back to heuristics.
@@ -402,7 +455,10 @@ def identify_and_parse_statement(file_bytes, filename, api_key=None):
     parsed_data = None
     if api_key:
         try:
-            parsed_data = parse_investment_with_gemini(file_bytes, filename, api_key)
+            parsed_data = parse_investment_with_gemini(
+                file_bytes, filename, api_key,
+                pdf_password=pdf_password, extra_passwords=extra_passwords,
+            )
         except Exception as e:
             print(f"Gemini parsing failed: {e}. Falling back to heuristic parsers.")
 
@@ -436,7 +492,7 @@ def identify_and_parse_statement(file_bytes, filename, api_key=None):
                     
     return parsed_data
 
-def parse_expense_statement_with_gemini(file_bytes, filename, api_key, pdf_password=""):
+def parse_expense_statement_with_gemini(file_bytes, filename, api_key, pdf_password="", extra_passwords=None):
     """
     Parses unstructured bank/credit card statements into Expense/Income records using Gemini REST API.
     CR entries that are credit card bill payments/settlements are excluded — they are debt settlements,
@@ -447,6 +503,7 @@ def parse_expense_statement_with_gemini(file_bytes, filename, api_key, pdf_passw
     if not mime_type:
         fl = filename.lower()
         if fl.endswith('.csv'):    mime_type = 'text/csv'
+        elif fl.endswith('.txt'):  mime_type = 'text/plain'
         elif fl.endswith('.pdf'):  mime_type = 'application/pdf'
         elif fl.endswith('.xlsx'): mime_type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         elif fl.endswith('.xls'):  mime_type = 'application/vnd.ms-excel'
@@ -459,24 +516,8 @@ def parse_expense_statement_with_gemini(file_bytes, filename, api_key, pdf_passw
         elif fl.endswith('.heic'): mime_type = 'image/heic'
         else: mime_type = 'application/octet-stream'
 
-    if filename.lower().endswith('.pdf') and pdf_password:
-        try:
-            import pypdf
-            import io
-            reader = pypdf.PdfReader(io.BytesIO(file_bytes))
-            if reader.is_encrypted:
-                res = reader.decrypt(pdf_password)
-                if res != 0:
-                    writer = pypdf.PdfWriter()
-                    for page in reader.pages:
-                        writer.add_page(page)
-                    decrypted_bytes_io = io.BytesIO()
-                    writer.write(decrypted_bytes_io)
-                    file_bytes = decrypted_bytes_io.getvalue()
-                else:
-                    raise ValueError("Incorrect PDF password.")
-        except Exception as e:
-            raise ValueError(f"Failed to decrypt PDF: {e}")
+    if filename.lower().endswith('.pdf'):
+        file_bytes = decrypt_pdf_bytes(file_bytes, pdf_password=pdf_password, extra_passwords=extra_passwords)
 
     prompt = """
 You are an expert financial AI assistant. Your task is to extract transactions from the provided bank or credit card statement.
