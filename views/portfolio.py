@@ -44,10 +44,9 @@ _dialog_deco = getattr(st, "dialog", None) or getattr(st, "experimental_dialog",
 
 
 def _add_holdings_body(current_user, user_family_id) -> None:
-    import imap_sync
     import email_sync_ui
 
-    imap_ready = imap_sync.is_imap_configured(current_user)
+    imap_ready = email_sync_ui.is_imap_configured(current_user)
     mode_opts = (
         ["📤 Import Statement", "📩 Sync from Email", "✍️ Manual Entry"]
         if imap_ready
@@ -85,6 +84,7 @@ def _add_holdings_body(current_user, user_family_id) -> None:
             api_key = data_layer.get_gemini_api_key(current_user)
             with st.spinner("Parsing broker statement..."):
                 try:
+                    email_sync_ui._ensure_fresh_sync_modules()
                     parsed_data = statement_parser.identify_and_parse_statement(
                         uf.getvalue(),
                         uf.name,

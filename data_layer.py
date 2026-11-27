@@ -359,6 +359,9 @@ def set_category_budget(*args, **kwargs) -> None:
 def apply_reconciled_investments(*args, **kwargs) -> Dict[str, int]:
     if is_sandbox_mode():
         return {"updated": 0, "inserted": 0, "skipped": 0}
+    if not hasattr(database, "apply_reconciled_investments"):
+        import importlib
+        importlib.reload(database)
     res = database.apply_reconciled_investments(*args, **kwargs)
     invalidate_data_cache()
     return res

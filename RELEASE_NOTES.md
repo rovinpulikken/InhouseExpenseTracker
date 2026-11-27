@@ -1,5 +1,12 @@
 # Release Notes
 
+## v1.20.2 (2026-11-27)
+### Fixed — `AttributeError` on `imap_sync.is_imap_configured` During Streamlit Cloud Hot-Reload
+- **Root Cause:** On Streamlit Cloud hot-reloads (pulling commits without restarting the Python worker), previously imported modules (`imap_sync`, `database`, `statement_parser`) can remain cached in `sys.modules` from an older deploy lacking newly added functions such as `is_imap_configured`, causing `AttributeError` when opening `Settings → Integrations`.
+- **Fix (`email_sync_ui.py`, `views/settings.py`, `views/transactions.py`, `views/portfolio.py`, `data_layer.py`):**
+  - Added self-contained `email_sync_ui.is_imap_configured()` and `_ensure_fresh_sync_modules()` to detect and reload stale `imap_sync`, `statement_parser`, or `database` module caches on demand (zero overhead when modules are already fresh).
+  - Routed `Settings → Integrations`, `Transactions → Import`, and `Portfolio → Add / Import` through `email_sync_ui.is_imap_configured()`.
+
 ## v1.20.1 (2026-11-27)
 ### Added — Expanded Email Coverage for BSE, NSE, Indian Mutual Fund AMCs, RTAs & Fixed-Income Platforms
 - **Exchanges & Clearing Corporations (`imap_sync.py`):** Added BSE (`bseindia`, `bsestar`, `bsealert`, `iccl`), NSE (`nseindia`, `nse.co.in`, `nsealert`, `nsccl`, `nseclearing`, `mfss`), MCX, and MSEI trade alerts, BSE StAR MF / NSE MFSS order confirmations, and Funds & Securities Balance statements.

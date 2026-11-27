@@ -445,10 +445,9 @@ def _render_import(current_user, user_family_id, view_mode: str) -> None:
                     st.rerun()
 
     # Smart Email Sync (Investments + Expenses — enabled only when IMAP is configured)
-    import imap_sync
     import email_sync_ui
 
-    imap_ready = imap_sync.is_imap_configured(current_user)
+    imap_ready = email_sync_ui.is_imap_configured(current_user)
     if imap_ready:
         with st.expander(
             "📩 Smart Email Sync (Investments + Expenses)",

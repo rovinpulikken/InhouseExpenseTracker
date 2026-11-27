@@ -9,6 +9,7 @@ Keeps Home untouched and avoids adding any new top-level navigation pages.
 """
 
 from typing import Any, Dict, List, Optional
+import importlib
 import pandas as pd
 import streamlit as st
 
@@ -16,10 +17,34 @@ import database
 import data_layer
 import imap_sync
 import reconciliation_engine
+import statement_parser
 import ui
 
 
 _SYNC_PREVIEW_KEY = "_email_sync_preview"
+
+
+def _ensure_fresh_sync_modules() -> None:
+    """
+    Self-heal stale module caches during Streamlit Cloud hot-reloads
+    (zero overhead once modules already expose the v1.20+ API).
+    """
+    if not hasattr(statement_parser, "decrypt_pdf_bytes"):
+        importlib.reload(statement_parser)
+    if not hasattr(imap_sync, "is_imap_configured") or not hasattr(imap_sync, "fetch_financial_emails"):
+        importlib.reload(imap_sync)
+    if not hasattr(database, "get_last_email_sync_info") or not hasattr(database, "apply_reconciled_investments"):
+        importlib.reload(database)
+
+
+def is_imap_configured(user_dict: Optional[Dict[str, Any]]) -> bool:
+    """Return True only when both Gmail IMAP email and app password are saved."""
+    if not user_dict:
+        return False
+    return bool(
+        str(user_dict.get("imap_email") or "").strip()
+        and str(user_dict.get("imap_app_password") or "").strip()
+    )
 
 
 def render_smart_email_sync(
@@ -35,7 +60,9 @@ def render_smart_email_sync(
       Step 2: Cross-Validated Preview (Investments + Expenses/SIP Tagging)
       Step 3: One-Click Apply (updates drifted holdings, adds new records, logs Message-IDs)
     """
-    if not imap_sync.is_imap_configured(current_user):
+    _ensure_fresh_sync_modules()
+
+    if not is_imap_configured(current_user):
         st.info(
             "📩 **Email Sync is disabled** until Gmail IMAP is configured. "
             "Add your Gmail address, 16-character App Password, and Bank/CAS PDF passwords once in **Settings → Integrations**."

@@ -188,9 +188,10 @@ def _render_integrations(current_user) -> None:
                 st.rerun()
 
     import database
-    import imap_sync
-    if imap_sync.is_imap_configured(current_user):
-        sync_info = database.get_last_email_sync_info(current_user["username"])
+    import email_sync_ui
+    email_sync_ui._ensure_fresh_sync_modules()
+    if email_sync_ui.is_imap_configured(current_user):
+        sync_info = database.get_last_email_sync_info(current_user["username"]) if hasattr(database, "get_last_email_sync_info") else None
         with st.container(border=True):
             st.markdown("##### 📩 Smart Email Sync Status")
             if sync_info:
