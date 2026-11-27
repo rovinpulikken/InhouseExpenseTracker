@@ -1,5 +1,20 @@
 # Release Notes
 
+## v1.21.0 (2026-11-27)
+### Added — 100% Local Auto-Unlock for Encrypted Financial PDFs from Email Instructions
+- **Local Email-Instruction PDF Password Resolver (`pdf_password_resolver.py`):**
+  - Automatically reads password mechanisms described in bank, credit card, broker, AMC, CAMS/KFintech, NSDL/CDSL, and BSE/NSE emails (e.g., *first 4 letters of name + DDMM*, *10-char PAN*, *DOB in DDMMYYYY*, *Name + Mobile Last 4*, *Folio/Client ID in email*) and decrypts attached PDFs **100% locally in memory** using `pypdf` — user Name, DOB, PAN, and Mobile Last-4 are **never sent to Gemini or any external API**.
+  - Runs a 3-stage local waterfall: (0) learned abstract formula per sender domain + saved fallback passwords, (1) local rule parser over the extracted email hint + email reference IDs, (2) ~45 curated Indian financial PDF password patterns.
+  - Persists only the **abstract winning formula** (e.g., `FIRST4_UPPER+DOB_DDMM`) per sender domain in `pdf_password_patterns` so repeat statements unlock on Attempt #1.
+- **Inline Unlock Fallback Without Inbox Re-Scan (`imap_sync.py`, `email_sync_ui.py`):**
+  - Displays a quiet confirmation (`🔓 Auto-unlocked N encrypted PDF(s) locally`) when auto-unlock succeeds.
+  - If a PDF uses an unrecognized custom password, surfaces a compact inline `🔒 Locked PDF` box inside the Sync Review panel showing the exact password hint extracted from the email so the user can enter the password and parse immediately without re-scanning the inbox.
+- **Manual Uploads Stay Explicit (`views/portfolio.py`, `views/transactions.py`):**
+  - Manual PDF uploads explicitly prompt the user to enter the PDF password rather than auto-guessing.
+- **Settings & Database (`views/settings.py`, `database.py`, `test_app.py`):**
+  - Added optional masked `PAN Number` and `Mobile Last 4 Digits` fields under `Settings → Integrations` (plus learned formula count & reset button) and idempotent `users.pan_number`, `users.mobile_last4`, and `pdf_password_patterns` migrations.
+  - Added `test_auto_pdf_password_resolver` testing 6 real `pypdf`-encrypted Indian bank/depository/AMC PDFs, learned sender pattern hits, and graceful locked-PDF hint preservation.
+
 ## v1.20.2 (2026-11-27)
 ### Fixed — `AttributeError` on `imap_sync.is_imap_configured` During Streamlit Cloud Hot-Reload
 - **Root Cause:** On Streamlit Cloud hot-reloads (pulling commits without restarting the Python worker), previously imported modules (`imap_sync`, `database`, `statement_parser`) can remain cached in `sys.modules` from an older deploy lacking newly added functions such as `is_imap_configured`, causing `AttributeError` when opening `Settings → Integrations`.

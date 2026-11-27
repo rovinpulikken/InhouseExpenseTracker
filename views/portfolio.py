@@ -80,6 +80,14 @@ def _add_holdings_body(current_user, user_family_id) -> None:
         })
         st.download_button("⬇️ Download Standard CSV Template", tpl.to_csv(index=False).encode(), "investment_template.csv", "text/csv")
         uf = st.file_uploader("Upload CSV, Excel, PDF or Image", type=["csv", "xlsx", "xls", "pdf", "png", "jpg", "jpeg"], key="port_stmt_upload")
+        manual_pdf_pwd = ""
+        if uf and uf.name.lower().endswith(".pdf"):
+            manual_pdf_pwd = st.text_input(
+                "PDF Password (if password-protected)",
+                type="password",
+                key="port_manual_pdf_pwd",
+                placeholder="Leave blank if PDF is not encrypted",
+            )
         if uf and st.button("🚀 Parse & Import", type="primary", use_container_width=True, key="port_stmt_parse"):
             api_key = data_layer.get_gemini_api_key(current_user)
             with st.spinner("Parsing broker statement..."):
@@ -89,8 +97,7 @@ def _add_holdings_body(current_user, user_family_id) -> None:
                         uf.getvalue(),
                         uf.name,
                         api_key=api_key,
-                        pdf_password=str(current_user.get("cas_pdf_password") or ""),
-                        extra_passwords=[str(current_user.get("pdf_password") or "")],
+                        pdf_password=manual_pdf_pwd.strip(),
                     )
                     if parsed_data:
                         import amfi_lookup

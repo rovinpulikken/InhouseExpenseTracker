@@ -162,15 +162,33 @@ def _render_integrations(current_user) -> None:
         api_key = st.text_input("Gemini API Key", value=current_user.get("gemini_api_key") or "", type="password", help="Used for AI statement parsing, portfolio optimization, and advisory.")
         imap_email = st.text_input("Gmail Address (IMAP Sync)", value=current_user.get("imap_email") or "", placeholder="your.email@gmail.com")
         imap_pwd = st.text_input("Google App Password (16 chars)", value=current_user.get("imap_app_password") or "", type="password", help="Create at myaccount.google.com/apppasswords.")
+        st.markdown("##### 🔐 Auto PDF Unlock Profile *(100% local — never sent to AI)*")
+        st.caption("Used locally with your Profile Name & DOB to unlock emailed bank, CAS & broker PDFs automatically.")
+        a1, a2 = st.columns(2)
+        with a1:
+            pan_num = st.text_input(
+                "PAN Number (optional, masked)",
+                value=current_user.get("pan_number") or "",
+                type="password",
+                help="Unlocks NSDL, CDSL, Zerodha, Groww, BSE/NSE & CAMS PDFs locally.",
+            )
+        with a2:
+            mob_l4 = st.text_input(
+                "Mobile Last 4 Digits (optional)",
+                value=current_user.get("mobile_last4") or "",
+                type="password",
+                max_chars=4,
+                help="Unlocks bank/card PDFs that combine Name + Mobile Last 4.",
+            )
         p1, p2 = st.columns(2)
         with p1:
-            pdf_pwd = st.text_input("Default Bank/Card PDF Password", value=current_user.get("pdf_password") or "", type="password")
+            pdf_pwd = st.text_input("Fallback Bank/Card PDF Password", value=current_user.get("pdf_password") or "", type="password")
         with p2:
             cas_pdf_pwd = st.text_input(
-                "CAS / Depository PDF Password",
+                "Fallback CAS / Depository PDF Password",
                 value=current_user.get("cas_pdf_password") or "",
                 type="password",
-                help="Usually your PAN or CAMS/NSDL CAS password for unlocking investment PDFs.",
+                help="Optional fallback if a CAMS/NSDL PDF uses a custom password.",
             )
         if st.form_submit_button("💾 Save Integrations", type="primary", use_container_width=True):
             payload = {
@@ -179,6 +197,8 @@ def _render_integrations(current_user) -> None:
                 "imap_app_password": imap_pwd.strip().replace(" ", ""),
                 "pdf_password": pdf_pwd.strip(),
                 "cas_pdf_password": cas_pdf_pwd.strip(),
+                "pan_number": pan_num.strip().upper(),
+                "mobile_last4": "".join(ch for ch in mob_l4 if ch.isdigit())[-4:],
             }
             if update_user_profile(current_user["username"], payload):
                 for k, v in payload.items():
@@ -192,14 +212,25 @@ def _render_integrations(current_user) -> None:
     email_sync_ui._ensure_fresh_sync_modules()
     if email_sync_ui.is_imap_configured(current_user):
         sync_info = database.get_last_email_sync_info(current_user["username"]) if hasattr(database, "get_last_email_sync_info") else None
+        pat_cnt = database.get_pdf_pattern_count(current_user["username"]) if hasattr(database, "get_pdf_pattern_count") else 0
         with st.container(border=True):
             st.markdown("##### 📩 Smart Email Sync Status")
             if sync_info:
-                st.caption(f"Last synced: **{sync_info['last_synced']}** · **{sync_info['total_emails']}** email(s) logged.")
-                if st.button("🔄 Clear Email Sync History", key="set_clear_esync_log", help="Allows re-scanning previously processed emails."):
-                    cleared = database.clear_email_sync_log(current_user["username"])
-                    st.toast(f"Cleared {cleared} synced email record(s).")
-                    st.rerun()
+                st.caption(
+                    f"Last synced: **{sync_info['last_synced']}** · **{sync_info['total_emails']}** email(s) logged"
+                    + (f" · **{pat_cnt}** learned PDF formula(s)" if pat_cnt > 0 else "")
+                )
+                b_l, b_r = st.columns(2)
+                with b_l:
+                    if st.button("🔄 Clear Email Sync History", key="set_clear_esync_log", use_container_width=True, help="Allows re-scanning previously processed emails."):
+                        cleared = database.clear_email_sync_log(current_user["username"])
+                        st.toast(f"Cleared {cleared} synced email record(s).")
+                        st.rerun()
+                with b_r:
+                    if pat_cnt > 0 and st.button("🧹 Reset Learned PDF Formulas", key="set_clear_pdf_pat", use_container_width=True):
+                        database.clear_pdf_password_patterns(current_user["username"])
+                        st.toast("Cleared learned PDF password formulas.")
+                        st.rerun()
             else:
                 st.caption("Gmail IMAP is active! Open **Transactions → Import** or **Portfolio → Add / Import** to scan your inbox.")
 

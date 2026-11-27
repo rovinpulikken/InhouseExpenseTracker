@@ -1549,6 +1549,133 @@ def test_email_investment_sync_and_reconciliation():
     print("✅ Smart email investment sync, cross-validation & reconciliation test passed.")
 
 
+def test_auto_pdf_password_resolver():
+    import io
+    import pdf_password_resolver
+    from database import (
+        authenticate_user,
+        clear_pdf_password_patterns,
+        create_user,
+        get_pdf_pattern_count,
+        get_sender_pdf_formula,
+        update_user_profile,
+    )
+
+    init_db()
+    create_user("pdf_tester", "pass1234", "Mr. Rovin Pulikken", role="Member", family_id=1)
+    assert update_user_profile("pdf_tester", {
+        "dob": "1990-08-15",
+        "pan_number": "ABCDE1234F",
+        "mobile_last4": "9876",
+    }) is True
+    u = authenticate_user("pdf_tester", "pass1234")
+    assert u["pan_number"] == "ABCDE1234F" and u["mobile_last4"] == "9876"
+
+    try:
+        import pypdf
+        has_pypdf = True
+    except ImportError:
+        has_pypdf = False
+
+    orig_is_enc = pdf_password_resolver.is_pdf_encrypted
+    orig_try_dec = pdf_password_resolver._try_decrypt_with_password
+
+    def _make_encrypted_pdf(pwd: str) -> bytes:
+        if has_pypdf:
+            w = pypdf.PdfWriter()
+            w.add_blank_page(width=200, height=200)
+            w.encrypt(pwd)
+            buf = io.BytesIO()
+            w.write(buf)
+            return buf.getvalue()
+        return f"MOCK_ENC::{pwd}".encode("utf-8")
+
+    if not has_pypdf:
+        pdf_password_resolver.is_pdf_encrypted = lambda b: b.startswith(b"MOCK_ENC::")
+        pdf_password_resolver._try_decrypt_with_password = (
+            lambda b, p: b"MOCK_DEC_PDF" if b == f"MOCK_ENC::{p}".encode("utf-8") else None
+        )
+
+    try:
+        cases = [
+            (
+                "ROVI1508",
+                "alerts@hdfcbank.net",
+                "Your statement PDF is password protected. Password is the first 4 letters of your name in UPPERCASE followed by DDMM of your Date of Birth.",
+                "HDFC_Nov.pdf",
+            ),
+            (
+                "rovi1508",
+                "estatement@icicibank.com",
+                "To open the PDF, enter first 4 letters of your name in lowercase followed by DDMM of DOB.",
+                "ICICI_Nov.pdf",
+            ),
+            (
+                "ABCDE1234F",
+                "ecas@nsdl.co.in",
+                "Your NSDL Consolidated Account Statement password is your 10-character PAN in CAPITAL letters.",
+                "NSDL_CAS.pdf",
+            ),
+            (
+                "15081990",
+                "statements@sbi.co.in",
+                "Password to open this statement is your Date of Birth in DDMMYYYY format.",
+                "SBI_Stmt.pdf",
+            ),
+            (
+                "ROVI9876",
+                "alerts@axisbank.com",
+                "Password is combination of first 4 letters of your name in CAPS and last 4 digits of your registered mobile number.",
+                "Axis_Card.pdf",
+            ),
+            (
+                "10293847",
+                "care@sbimf.com",
+                "Dear Investor, Folio No: 10293847. Password to open the attached PDF is your Folio Number.",
+                "SBIMF_SOA.pdf",
+            ),
+        ]
+
+        for pwd, sender, body, fname in cases:
+            enc = _make_encrypted_pdf(pwd)
+            assert pdf_password_resolver.is_pdf_encrypted(enc) is True
+            dec, meta = pdf_password_resolver.resolve_and_decrypt_pdf(
+                enc, email_body=body, sender=sender, user_dict=u, filename=fname
+            )
+            assert dec is not None, f"Failed to auto-unlock {fname} ({pwd}): {meta}"
+            assert meta["unlocked"] is True and meta["was_encrypted"] is True
+            assert pdf_password_resolver.is_pdf_encrypted(dec) is False
+
+        # Verify learned sender formula hits Stage 0 ('learned_pattern') on repeat email without even needing hint text!
+        assert get_sender_pdf_formula("pdf_tester", "hdfcbank.net") == "FIRST4_UPPER+DOB_DDMM"
+        assert get_pdf_pattern_count("pdf_tester") >= 4
+        enc_hdfc2 = _make_encrypted_pdf("ROVI1508")
+        dec2, meta2 = pdf_password_resolver.resolve_and_decrypt_pdf(
+            enc_hdfc2, email_body="", sender="alerts@hdfcbank.net", user_dict=u, filename="HDFC_Dec.pdf"
+        )
+        assert dec2 is not None and meta2["stage"] == "learned_pattern"
+
+        # Verify unknown custom password fails cleanly and preserves the extracted email hint
+        enc_custom = _make_encrypted_pdf("MY_SECRET_CUSTOM_99")
+        dec_bad, meta_bad = pdf_password_resolver.resolve_and_decrypt_pdf(
+            enc_custom,
+            email_body="To open the attached PDF, enter your custom CAMS CAS password.",
+            sender="donotreply@camsonline.com",
+            user_dict=u,
+            filename="CAMS_Custom.pdf",
+        )
+        assert dec_bad is None and meta_bad["unlocked"] is False
+        assert "custom cams cas password" in meta_bad["hint"].lower()
+
+        assert clear_pdf_password_patterns("pdf_tester") >= 4
+        assert get_pdf_pattern_count("pdf_tester") == 0
+    finally:
+        pdf_password_resolver.is_pdf_encrypted = orig_is_enc
+        pdf_password_resolver._try_decrypt_with_password = orig_try_dec
+
+    print("✅ 100% local auto PDF password resolver & learned pattern test passed.")
+
+
 if __name__ == "__main__":
     try:
         test_strict_uploaded_date_enforcement()
@@ -1580,6 +1707,7 @@ if __name__ == "__main__":
         test_mobile_ux_modules_and_reports_engine()
         test_onboarding_state_and_navigation_guides()
         test_email_investment_sync_and_reconciliation()
+        test_auto_pdf_password_resolver()
         print("🎉 All test suite assertions passed successfully!")
     finally:
         if os.path.exists(database.DB_PATH):

@@ -643,6 +643,10 @@ def _run_db_migrations(cursor):
         cursor.execute("ALTER TABLE users ADD COLUMN pdf_password TEXT DEFAULT ''")
     if "cas_pdf_password" not in u_cols:
         cursor.execute("ALTER TABLE users ADD COLUMN cas_pdf_password TEXT DEFAULT ''")
+    if "pan_number" not in u_cols:
+        cursor.execute("ALTER TABLE users ADD COLUMN pan_number TEXT DEFAULT ''")
+    if "mobile_last4" not in u_cols:
+        cursor.execute("ALTER TABLE users ADD COLUMN mobile_last4 TEXT DEFAULT ''")
     if "age" not in u_cols:
         cursor.execute("ALTER TABLE users ADD COLUMN age INTEGER DEFAULT 35")
     if "sex" not in u_cols:
@@ -784,6 +788,18 @@ def _run_db_migrations(cursor):
             items_extracted INTEGER DEFAULT 0,
             synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(username, message_id)
+        )
+    """)
+
+    # 5c. Learned PDF Password Formula Patterns (abstract formula per sender domain)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS pdf_password_patterns (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            sender_domain TEXT NOT NULL,
+            formula TEXT NOT NULL,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(username, sender_domain)
         )
     """)
         
@@ -1224,7 +1240,8 @@ def authenticate_user(username: str, password_attempt: str) -> Optional[Dict[str
                u.gemini_api_key, u.age, u.sex, u.dob, u.address, u.city, u.state, u.country, u.income_range, 
                u.occupation, u.marital_status, u.risk_tolerance, u.email, u.security_question,
                u.imap_email, u.imap_app_password, u.pdf_password,
-               u.onboarding_completed, u.onboarding_checklist_dismissed, u.cas_pdf_password
+               u.onboarding_completed, u.onboarding_checklist_dismissed, u.cas_pdf_password,
+               u.pan_number, u.mobile_last4
         FROM users u
         LEFT JOIN families f ON u.family_id = f.id
         WHERE u.username = ?
@@ -1240,6 +1257,8 @@ def authenticate_user(username: str, password_attempt: str) -> Optional[Dict[str
         user_dict["onboarding_completed"] = int(user_dict.get("onboarding_completed") or 0)
         user_dict["onboarding_checklist_dismissed"] = int(user_dict.get("onboarding_checklist_dismissed") or 0)
         user_dict["cas_pdf_password"] = user_dict.get("cas_pdf_password") or ""
+        user_dict["pan_number"] = user_dict.get("pan_number") or ""
+        user_dict["mobile_last4"] = user_dict.get("mobile_last4") or ""
     else:
         user_dict = {
             "id": row[0], "username": row[1], "password_hash": row[2], "full_name": row[3], "role": row[4],
@@ -1252,6 +1271,8 @@ def authenticate_user(username: str, password_attempt: str) -> Optional[Dict[str
             "onboarding_completed": int(row[25] or 0) if len(row) > 25 else 0,
             "onboarding_checklist_dismissed": int(row[26] or 0) if len(row) > 26 else 0,
             "cas_pdf_password": (row[27] or "") if len(row) > 27 else "",
+            "pan_number": (row[28] or "") if len(row) > 28 else "",
+            "mobile_last4": (row[29] or "") if len(row) > 29 else "",
         }
     
     if verify_password(user_dict["password_hash"], password_attempt):
@@ -1320,7 +1341,7 @@ def update_user_profile(username: str, profile_data: dict) -> bool:
         update_fields = []
         params = []
         for key, value in profile_data.items():
-            if key in ["full_name", "age", "sex", "dob", "address", "city", "state", "country", "income_range", "occupation", "marital_status", "risk_tolerance", "gemini_api_key", "imap_email", "imap_app_password", "pdf_password", "cas_pdf_password"]:
+            if key in ["full_name", "age", "sex", "dob", "address", "city", "state", "country", "income_range", "occupation", "marital_status", "risk_tolerance", "gemini_api_key", "imap_email", "imap_app_password", "pdf_password", "cas_pdf_password", "pan_number", "mobile_last4"]:
                 update_fields.append(f"{key} = ?")
                 params.append(value)
                 
@@ -3362,3 +3383,84 @@ def apply_reconciled_investments(
     return summary
 
 
+# ---------------------------------------------------------------------------
+# LEARNED PDF PASSWORD FORMULA PATTERNS (ABSTRACT FORMULA PER SENDER DOMAIN)
+# ---------------------------------------------------------------------------
+def get_sender_pdf_formula(username: str, sender_domain: str) -> Optional[str]:
+    """Retrieve a previously learned abstract PDF password formula for a sender domain."""
+    if not username or not sender_domain:
+        return None
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "SELECT formula FROM pdf_password_patterns WHERE username = ? AND sender_domain = ?",
+            (username.strip().lower(), sender_domain.strip().lower()),
+        )
+        row = cursor.fetchone()
+        return str(row[0]) if row and row[0] else None
+    except Exception as e:
+        print(f"get_sender_pdf_formula error: {e}")
+        return None
+    finally:
+        conn.close()
+
+
+def save_sender_pdf_formula(username: str, sender_domain: str, formula: str) -> bool:
+    """Persist an abstract winning PDF password formula (e.g. 'FIRST4_UPPER+DOB_DDMM') for a sender."""
+    if not username or not sender_domain or not formula:
+        return False
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            """
+            INSERT OR REPLACE INTO pdf_password_patterns (username, sender_domain, formula, updated_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            """,
+            (username.strip().lower(), sender_domain.strip().lower(), formula.strip()),
+        )
+        conn.commit()
+        return True
+    except Exception as e:
+        print(f"save_sender_pdf_formula error: {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def get_pdf_pattern_count(username: str) -> int:
+    if not username:
+        return 0
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "SELECT COUNT(*) FROM pdf_password_patterns WHERE username = ?",
+            (username.strip().lower(),),
+        )
+        row = cursor.fetchone()
+        return int(row[0] or 0) if row else 0
+    except Exception:
+        return 0
+    finally:
+        conn.close()
+
+
+def clear_pdf_password_patterns(username: str) -> int:
+    if not username:
+        return 0
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "DELETE FROM pdf_password_patterns WHERE username = ?",
+            (username.strip().lower(),),
+        )
+        deleted = cursor.rowcount if cursor.rowcount and cursor.rowcount > 0 else 0
+        conn.commit()
+        return deleted
+    except Exception:
+        return 0
+    finally:
+        conn.close()

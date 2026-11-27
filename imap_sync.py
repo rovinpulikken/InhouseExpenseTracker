@@ -432,15 +432,22 @@ def parse_financial_emails(
     api_key: str,
     pdf_password: str = "",
     cas_pdf_password: str = "",
+    user_profile: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Routes classified financial emails to investment and/or expense AI parsers.
-    Attempts both CAS and Bank PDF passwords on encrypted attachments.
+    Automatically unlocks encrypted PDF attachments locally using each email's
+    password mechanism (Name+DOB, PAN, Mobile, learned sender formula) via
+    `pdf_password_resolver` without ever sending user PII to Gemini.
     """
+    import pdf_password_resolver
+
     inv_items: List[Dict[str, Any]] = []
     exp_items: List[Dict[str, Any]] = []
     warnings: List[str] = []
     processed_emails: List[Dict[str, Any]] = []
+    locked_pdfs: List[Dict[str, Any]] = []
+    auto_unlocked_pdfs = 0
 
     if not emails_list:
         return {
@@ -448,10 +455,44 @@ def parse_financial_emails(
             "expenses_df": pd.DataFrame(),
             "processed_emails": [],
             "warnings": [],
+            "auto_unlocked_pdfs": 0,
+            "locked_pdfs": [],
         }
 
     inv_emails = [e for e in emails_list if e.get("email_kind") == "investment"]
     exp_emails = [e for e in emails_list if e.get("email_kind") != "investment"]
+
+    def _prepare_attachment(att: Dict[str, Any], email_obj: Dict[str, Any], kind: str) -> Optional[bytes]:
+        nonlocal auto_unlocked_pdfs
+        raw_bytes = att["bytes"]
+        fname = att["filename"]
+        if not fname.lower().endswith(".pdf"):
+            return raw_bytes
+
+        dec_bytes, meta = pdf_password_resolver.resolve_and_decrypt_pdf(
+            pdf_bytes=raw_bytes,
+            email_body=email_obj.get("body", ""),
+            sender=email_obj.get("sender", ""),
+            user_dict=user_profile,
+            filename=fname,
+            extra_passwords=[cas_pdf_password, pdf_password],
+            learn_pattern=True,
+        )
+        if dec_bytes is None:
+            locked_pdfs.append({
+                "filename": fname,
+                "bytes": raw_bytes,
+                "email_kind": kind,
+                "subject": email_obj.get("subject", "")[:90],
+                "sender": email_obj.get("sender", ""),
+                "sender_domain": meta.get("sender_domain", ""),
+                "hint": meta.get("hint", ""),
+                "message_id": email_obj.get("message_id", ""),
+            })
+            return None
+        if meta.get("was_encrypted"):
+            auto_unlocked_pdfs += 1
+        return dec_bytes
 
     # 1. Investment emails — attachments first (CAS/Demat/Contract PDFs/CSVs), then body text
     inv_text_blocks: List[str] = []
@@ -460,12 +501,13 @@ def parse_financial_emails(
         atts = e.get("attachments") or e.get("pdf_attachments") or []
         for att in atts:
             try:
+                clean_bytes = _prepare_attachment(att, e, "investment")
+                if clean_bytes is None:
+                    continue
                 parsed = parse_investment_with_gemini(
-                    file_bytes=att["bytes"],
+                    file_bytes=clean_bytes,
                     filename=att["filename"],
                     api_key=api_key,
-                    pdf_password=cas_pdf_password,
-                    extra_passwords=[pdf_password],
                 )
                 if parsed:
                     for row in parsed:
@@ -529,12 +571,13 @@ def parse_financial_emails(
         atts = e.get("attachments") or e.get("pdf_attachments") or []
         for att in atts:
             try:
+                clean_bytes = _prepare_attachment(att, e, "expense")
+                if clean_bytes is None:
+                    continue
                 parsed_att = parse_expense_statement_with_gemini(
-                    file_bytes=att["bytes"],
+                    file_bytes=clean_bytes,
                     filename=att["filename"],
                     api_key=api_key,
-                    pdf_password=pdf_password,
-                    extra_passwords=[cas_pdf_password],
                 )
                 if parsed_att:
                     for row in parsed_att:
@@ -583,6 +626,8 @@ def parse_financial_emails(
         "expenses_df": exp_df,
         "processed_emails": processed_emails,
         "warnings": warnings,
+        "auto_unlocked_pdfs": auto_unlocked_pdfs,
+        "locked_pdfs": locked_pdfs,
     }
 
 

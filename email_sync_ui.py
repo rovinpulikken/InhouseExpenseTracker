@@ -27,14 +27,21 @@ _SYNC_PREVIEW_KEY = "_email_sync_preview"
 def _ensure_fresh_sync_modules() -> None:
     """
     Self-heal stale module caches during Streamlit Cloud hot-reloads
-    (zero overhead once modules already expose the v1.20+ API).
+    (zero overhead once modules already expose the latest API).
     """
+    import pdf_password_resolver
     if not hasattr(statement_parser, "decrypt_pdf_bytes"):
         importlib.reload(statement_parser)
     if not hasattr(imap_sync, "is_imap_configured") or not hasattr(imap_sync, "fetch_financial_emails"):
         importlib.reload(imap_sync)
-    if not hasattr(database, "get_last_email_sync_info") or not hasattr(database, "apply_reconciled_investments"):
+    if (
+        not hasattr(database, "get_last_email_sync_info")
+        or not hasattr(database, "apply_reconciled_investments")
+        or not hasattr(database, "get_sender_pdf_formula")
+    ):
         importlib.reload(database)
+    if not hasattr(pdf_password_resolver, "resolve_and_decrypt_pdf"):
+        importlib.reload(pdf_password_resolver)
 
 
 def is_imap_configured(user_dict: Optional[Dict[str, Any]]) -> bool:
@@ -167,6 +174,7 @@ def render_smart_email_sync(
                     api_key=api_key,
                     pdf_password=bank_pdf_pwd,
                     cas_pdf_password=cas_pdf_pwd,
+                    user_profile=current_user,
                 )
 
                 existing_inv_df = data_layer.get_user_investments_df(
@@ -203,6 +211,8 @@ def render_smart_email_sync(
                 "exp_reconciled": exp_reconciled,
                 "processed_emails": parsed["processed_emails"],
                 "warnings": parsed["warnings"],
+                "auto_unlocked_pdfs": int(parsed.get("auto_unlocked_pdfs") or 0),
+                "locked_pdfs": list(parsed.get("locked_pdfs") or []),
                 "policy_mode": "update_and_add",
             }
             st.toast(
@@ -253,14 +263,100 @@ def _render_reconciliation_preview(
     for w in preview.get("warnings", []):
         st.warning(f"⚠️ {w}")
 
+    auto_unlk = int(preview.get("auto_unlocked_pdfs") or 0)
+    if auto_unlk > 0:
+        st.caption(f"🔓 Auto-unlocked **{auto_unlk}** encrypted PDF(s) locally using each email's password mechanism.")
+
+    # Stage 3: Compact inline manual unlock box ONLY if any PDF couldn't be unlocked locally
+    locked_pdfs: List[Dict[str, Any]] = preview.get("locked_pdfs") or []
+    if locked_pdfs:
+        import pdf_password_resolver
+        with st.container(border=True):
+            st.markdown(f"##### 🔒 {len(locked_pdfs)} PDF(s) Need Your Password *(no inbox re-scan needed)*")
+            for lidx, lp in enumerate(list(locked_pdfs)):
+                st.markdown(f"**📄 {lp['filename']}** — _{lp.get('subject', '')}_")
+                if lp.get("hint"):
+                    st.caption(f"💡 Email hint: {lp['hint']}")
+                lc1, lc2 = st.columns([2.4, 1.2], vertical_alignment="bottom")
+                with lc1:
+                    man_pwd = st.text_input(
+                        "Enter PDF Password",
+                        type="password",
+                        key=f"{key_prefix}_locked_pwd_{lidx}_{lp['filename']}",
+                        label_visibility="collapsed",
+                        placeholder="Enter PDF password...",
+                    )
+                with lc2:
+                    if st.button(
+                        "🔓 Unlock & Parse",
+                        key=f"{key_prefix}_locked_btn_{lidx}_{lp['filename']}",
+                        use_container_width=True,
+                        type="primary",
+                    ):
+                        if not man_pwd.strip():
+                            st.warning("Enter the password first.")
+                        else:
+                            dec = pdf_password_resolver._try_decrypt_with_password(lp["bytes"], man_pwd.strip())
+                            if dec is None:
+                                st.error("Incorrect password for this PDF.")
+                            else:
+                                api_key = data_layer.get_gemini_api_key(current_user)
+                                try:
+                                    with st.spinner(f"Parsing unlocked {lp['filename']}..."):
+                                        existing_inv_df = data_layer.get_user_investments_df(
+                                            username=current_user["username"] if view_mode != "Family" else None,
+                                            family_id=user_family_id,
+                                        )
+                                        existing_exp_df = data_layer.get_expenses_df(
+                                            fy="All FYs",
+                                            username=current_user["username"],
+                                            view_mode=view_mode,
+                                            family_id=user_family_id,
+                                            transaction_type="All",
+                                        )
+                                        if lp.get("email_kind") == "investment":
+                                            new_inv = statement_parser.parse_investment_with_gemini(dec, lp["filename"], api_key)
+                                            for r_inv in new_inv:
+                                                r_inv["_source_file"] = f"Email: {lp['filename']}"
+                                                r_inv["_source_email"] = lp.get("subject", "")
+                                            preview["raw_investments"] = list(preview.get("raw_investments") or []) + new_inv
+                                            preview["inv_reconciled"] = reconciliation_engine.reconcile_investments(
+                                                extracted_items=preview["raw_investments"],
+                                                existing_inv_df=existing_inv_df,
+                                                existing_exp_df=existing_exp_df,
+                                                update_existing_default=(preview.get("policy_mode") != "add_only"),
+                                            )
+                                        else:
+                                            new_exp = statement_parser.parse_expense_statement_with_gemini(dec, lp["filename"], api_key)
+                                            if new_exp:
+                                                new_exp_df = pd.DataFrame(new_exp)
+                                                new_exp_df["_source_file"] = f"Email: {lp['filename']}"
+                                                rec_new = reconciliation_engine.reconcile_expenses(
+                                                    extracted_exp_df=new_exp_df,
+                                                    existing_exp_df=existing_exp_df,
+                                                    investment_items=preview.get("raw_investments"),
+                                                    existing_inv_df=existing_inv_df,
+                                                )
+                                                cur_e = preview.get("exp_reconciled", pd.DataFrame())
+                                                preview["exp_reconciled"] = pd.concat([cur_e, rec_new], ignore_index=True) if not cur_e.empty else rec_new
+
+                                        preview["locked_pdfs"] = [x for x in locked_pdfs if x is not lp]
+                                        preview["auto_unlocked_pdfs"] = auto_unlk + 1
+                                        st.session_state[_SYNC_PREVIEW_KEY] = preview
+                                        st.toast(f"🔓 Unlocked & parsed {lp['filename']}!")
+                                        st.rerun()
+                                except Exception as ex:
+                                    st.error(f"Parse error after unlock: {ex}")
+
     has_inv = bool(inv_rows or div_rows or alerts)
     has_exp = not exp_df.empty
 
     if not has_inv and not has_exp:
-        st.info("No actionable investment or expense items were extracted from the matched emails.")
-        if st.button("🗑️ Clear Preview", key=f"{key_prefix}_clear_empty"):
-            st.session_state.pop(_SYNC_PREVIEW_KEY, None)
-            st.rerun()
+        if not locked_pdfs:
+            st.info("No actionable investment or expense items were extracted from the matched emails.")
+            if st.button("🗑️ Clear Preview", key=f"{key_prefix}_clear_empty"):
+                st.session_state.pop(_SYNC_PREVIEW_KEY, None)
+                st.rerun()
         return
 
     # Show only tabs that actually have data (keeps UI uncluttered!)
