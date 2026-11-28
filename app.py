@@ -272,8 +272,19 @@ def _render_auth_screen() -> None:
                 )
 
             with st.form("login_form"):
-                login_user = st.text_input("Username", placeholder="e.g. admin", key="login_username").strip()
-                login_pwd = st.text_input("Password", type="password", placeholder="••••••••", key="login_pwd")
+                login_user = st.text_input(
+                    "Username",
+                    placeholder="e.g. admin",
+                    key="login_username",
+                    autocomplete="username",
+                ).strip()
+                login_pwd = st.text_input(
+                    "Password",
+                    type="password",
+                    placeholder="••••••••",
+                    key="login_pwd",
+                    autocomplete="current-password",
+                )
                 submit_login = st.form_submit_button("🚀 Sign In", type="primary", use_container_width=True)
                 if submit_login:
                     user_record = authenticate_user(login_user, login_pwd)
@@ -357,18 +368,18 @@ def _render_auth_screen() -> None:
                 with st.form("create_family_form"):
                     reg_invite = ""
                     if beta_invite_req:
-                        reg_invite = st.text_input("Beta Invite Code", type="password", placeholder="Enter your beta invite code", key="reg_beta_code").strip()
-                    new_fam_name = st.text_input("Family / Household Name", placeholder="e.g. Pulikken Household", key="reg_fam_name")
-                    fam_admin_user = st.text_input("Admin Username", placeholder="e.g. rovin_admin", key="reg_fam_user")
-                    fam_admin_fullname = st.text_input("Your Full Name", placeholder="e.g. Rovin Pulikken", key="reg_fam_name_full")
-                    fam_admin_pwd = st.text_input("Password", type="password", key="reg_fam_pwd")
-                    fam_admin_email = st.text_input("Recovery Email", placeholder="e.g. you@example.com", key="reg_fam_email")
+                        reg_invite = st.text_input("Beta Invite Code", type="password", placeholder="Enter your beta invite code", key="reg_beta_code", autocomplete="off").strip()
+                    new_fam_name = st.text_input("Family / Household Name", placeholder="e.g. Pulikken Household", key="reg_fam_name", autocomplete="organization")
+                    fam_admin_user = st.text_input("Admin Username", placeholder="e.g. rovin_admin", key="reg_fam_user", autocomplete="username")
+                    fam_admin_fullname = st.text_input("Your Full Name", placeholder="e.g. Rovin Pulikken", key="reg_fam_name_full", autocomplete="name")
+                    fam_admin_pwd = st.text_input("Password", type="password", key="reg_fam_pwd", autocomplete="new-password")
+                    fam_admin_email = st.text_input("Recovery Email", placeholder="e.g. you@example.com", key="reg_fam_email", autocomplete="email")
                     fam_admin_sq = st.selectbox(
                         "Security Question",
                         ["What was the name of your first pet?", "In what city were you born?", "What is your mother's maiden name?", "What high school did you attend?"],
                         key="reg_fam_sq",
                     )
-                    fam_admin_sa = st.text_input("Security Answer", type="password", key="reg_fam_sa")
+                    fam_admin_sa = st.text_input("Security Answer", type="password", key="reg_fam_sa", autocomplete="off")
                     if st.form_submit_button("🏠 Register Family", type="primary", use_container_width=True):
                         if beta_invite_req and reg_invite != beta_invite_req:
                             st.error("Invalid Beta Invite Code. Please request an invite from the FinCompass admin.")
@@ -395,18 +406,18 @@ def _render_auth_screen() -> None:
                 with st.form("join_family_form"):
                     join_invite = ""
                     if beta_invite_req:
-                        join_invite = st.text_input("Beta Invite Code", type="password", placeholder="Enter your beta invite code", key="join_beta_code").strip()
-                    join_code = st.text_input("Family Join Code", placeholder="e.g. FAM-PULIKKEN-92A1", key="join_fam_code").strip()
-                    join_user = st.text_input("Desired Username", placeholder="e.g. priya", key="join_user_name").strip()
-                    join_full = st.text_input("Your Full Name", placeholder="e.g. Priya Pulikken", key="join_full_name")
-                    join_pwd = st.text_input("Password", type="password", key="join_user_pwd")
-                    join_email = st.text_input("Recovery Email", placeholder="e.g. priya@example.com", key="join_email")
+                        join_invite = st.text_input("Beta Invite Code", type="password", placeholder="Enter your beta invite code", key="join_beta_code", autocomplete="off").strip()
+                    join_code = st.text_input("Family Join Code", placeholder="e.g. FAM-PULIKKEN-92A1", key="join_fam_code", autocomplete="off").strip()
+                    join_user = st.text_input("Desired Username", placeholder="e.g. priya", key="join_user_name", autocomplete="username").strip()
+                    join_full = st.text_input("Your Full Name", placeholder="e.g. Priya Pulikken", key="join_full_name", autocomplete="name")
+                    join_pwd = st.text_input("Password", type="password", key="join_user_pwd", autocomplete="new-password")
+                    join_email = st.text_input("Recovery Email", placeholder="e.g. priya@example.com", key="join_email", autocomplete="email")
                     join_sq = st.selectbox(
                         "Security Question",
                         ["What was the name of your first pet?", "In what city were you born?", "What is your mother's maiden name?", "What high school did you attend?"],
                         key="join_sq",
                     )
-                    join_sa = st.text_input("Security Answer", type="password", key="join_sa")
+                    join_sa = st.text_input("Security Answer", type="password", key="join_sa", autocomplete="off")
                     if st.form_submit_button("👨‍👩‍👧 Join Family", type="primary", use_container_width=True):
                         if beta_invite_req and join_invite != beta_invite_req:
                             st.error("Invalid Beta Invite Code. Please request an invite from the FinCompass admin.")

@@ -1,5 +1,10 @@
 # Release Notes
 
+## v1.23.1 (2026-11-28)
+### Fixed — Browser "Save Password" & Biometric Autofill on Sign-In / Sign-Up Forms
+- **Root Cause:** Streamlit's `st.text_input(..., type="password")` defaults to `autocomplete="new-password"` and text inputs default to `autocomplete=""`, preventing Safari iCloud Keychain, Chrome Password Manager, and Android Autofill from offering **Save Password** and Face ID / Touch ID / Fingerprint autofill on the Sign In screen.
+- **Fix (`app.py`):** Explicitly configured semantic HTML `autocomplete` attributes across all auth forms (`username` + `current-password` on Sign In; `username`, `name`, `email`, `new-password` on Register/Join Family; `off` on Beta Invite Code and Security Answer fields so browsers never mis-save them as passwords).
+
 ## v1.23.0 (2026-11-28)
 ### Added — Biometric / Passkey Login (Face ID, Touch ID, Android Fingerprint & Windows Hello)
 - **Native OIDC Biometric / Passkey Helper (`biometric_auth.py`, `requirements.txt`):**
