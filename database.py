@@ -650,6 +650,10 @@ def _run_db_migrations(cursor):
         cursor.execute("ALTER TABLE users ADD COLUMN pan_number TEXT DEFAULT ''")
     if "mobile_last4" not in u_cols:
         cursor.execute("ALTER TABLE users ADD COLUMN mobile_last4 TEXT DEFAULT ''")
+    if "oidc_sub" not in u_cols:
+        cursor.execute("ALTER TABLE users ADD COLUMN oidc_sub TEXT DEFAULT ''")
+    if "oidc_provider" not in u_cols:
+        cursor.execute("ALTER TABLE users ADD COLUMN oidc_provider TEXT DEFAULT ''")
     if "age" not in u_cols:
         cursor.execute("ALTER TABLE users ADD COLUMN age INTEGER DEFAULT 35")
     if "sex" not in u_cols:
@@ -1277,7 +1281,7 @@ def authenticate_user(username: str, password_attempt: str) -> Optional[Dict[str
                u.occupation, u.marital_status, u.risk_tolerance, u.email, u.security_question,
                u.imap_email, u.imap_app_password, u.pdf_password,
                u.onboarding_completed, u.onboarding_checklist_dismissed, u.cas_pdf_password,
-               u.pan_number, u.mobile_last4
+               u.pan_number, u.mobile_last4, u.oidc_sub, u.oidc_provider
         FROM users u
         LEFT JOIN families f ON u.family_id = f.id
         WHERE u.username = ?
@@ -1295,6 +1299,8 @@ def authenticate_user(username: str, password_attempt: str) -> Optional[Dict[str
         user_dict["cas_pdf_password"] = user_dict.get("cas_pdf_password") or ""
         user_dict["pan_number"] = user_dict.get("pan_number") or ""
         user_dict["mobile_last4"] = user_dict.get("mobile_last4") or ""
+        user_dict["oidc_sub"] = user_dict.get("oidc_sub") or ""
+        user_dict["oidc_provider"] = user_dict.get("oidc_provider") or ""
     else:
         user_dict = {
             "id": row[0], "username": row[1], "password_hash": row[2], "full_name": row[3], "role": row[4],
@@ -1309,6 +1315,8 @@ def authenticate_user(username: str, password_attempt: str) -> Optional[Dict[str
             "cas_pdf_password": (row[27] or "") if len(row) > 27 else "",
             "pan_number": (row[28] or "") if len(row) > 28 else "",
             "mobile_last4": (row[29] or "") if len(row) > 29 else "",
+            "oidc_sub": (row[30] or "") if len(row) > 30 else "",
+            "oidc_provider": (row[31] or "") if len(row) > 31 else "",
         }
     
     if verify_password(user_dict["password_hash"], password_attempt):
@@ -1380,7 +1388,7 @@ def update_user_profile(username: str, profile_data: dict) -> bool:
         update_fields = []
         params = []
         for key, value in profile_data.items():
-            if key in ["full_name", "age", "sex", "dob", "address", "city", "state", "country", "income_range", "occupation", "marital_status", "risk_tolerance", "gemini_api_key", "imap_email", "imap_app_password", "pdf_password", "cas_pdf_password", "pan_number", "mobile_last4"]:
+            if key in ["full_name", "email", "age", "sex", "dob", "address", "city", "state", "country", "income_range", "occupation", "marital_status", "risk_tolerance", "gemini_api_key", "imap_email", "imap_app_password", "pdf_password", "cas_pdf_password", "pan_number", "mobile_last4"]:
                 update_fields.append(f"{key} = ?")
                 params.append(encrypt_secret(value) if key in SENSITIVE_USER_FIELDS else value)
                 
@@ -3735,3 +3743,175 @@ def delete_user_account_and_data(username: str) -> Tuple[bool, str, Dict[str, in
         return False, f"Error deleting account: {e}", deleted_counts
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# BIOMETRIC / PASSKEY (OIDC) ACCOUNT LINKING & PROVISIONING
+# ---------------------------------------------------------------------------
+def _row_to_user_dict(row) -> Dict[str, Any]:
+    if isinstance(row, sqlite3.Row):
+        u = dict(row)
+        u["onboarding_completed"] = int(u.get("onboarding_completed") or 0)
+        u["onboarding_checklist_dismissed"] = int(u.get("onboarding_checklist_dismissed") or 0)
+        for _k in ("cas_pdf_password", "pan_number", "mobile_last4", "oidc_sub", "oidc_provider", "imap_email", "imap_app_password", "pdf_password"):
+            u[_k] = u.get(_k) or ""
+    else:
+        u = {
+            "id": row[0], "username": row[1], "full_name": row[2], "role": row[3],
+            "family_id": row[4] or 1, "family_name": row[5] or "Primary Household", "family_code": row[6] or "PRIMARY-1001",
+            "gemini_api_key": row[7], "age": row[8] if row[8] is not None else 35,
+            "sex": row[9], "dob": row[10], "address": row[11], "city": row[12], "state": row[13],
+            "country": row[14], "income_range": row[15], "occupation": row[16], "marital_status": row[17], "risk_tolerance": row[18],
+            "email": row[19], "security_question": row[20],
+            "imap_email": row[21] or "", "imap_app_password": row[22] or "", "pdf_password": row[23] or "",
+            "onboarding_completed": int(row[24] or 0) if len(row) > 24 else 0,
+            "onboarding_checklist_dismissed": int(row[25] or 0) if len(row) > 25 else 0,
+            "cas_pdf_password": (row[26] or "") if len(row) > 26 else "",
+            "pan_number": (row[27] or "") if len(row) > 27 else "",
+            "mobile_last4": (row[28] or "") if len(row) > 28 else "",
+            "oidc_sub": (row[29] or "") if len(row) > 29 else "",
+            "oidc_provider": (row[30] or "") if len(row) > 30 else "",
+        }
+    for _sf in SENSITIVE_USER_FIELDS:
+        if _sf in u and u[_sf]:
+            u[_sf] = decrypt_secret(u[_sf])
+    return u
+
+
+def get_user_by_oidc_sub_or_email(oidc_sub: str, email: str = "", provider: str = "oidc") -> Optional[Dict[str, Any]]:
+    """
+    Find a FinCompass user matching an OIDC subject (oidc_sub) or verified email.
+    If matched by verified email and oidc_sub is not yet stored, automatically links it.
+    """
+    sub_clean = (oidc_sub or "").strip()
+    email_clean = (email or "").strip().lower()
+    if not sub_clean and not email_clean:
+        return None
+
+    base_sql = """
+        SELECT u.id, u.username, u.full_name, u.role, u.family_id, f.family_name, f.family_code,
+               u.gemini_api_key, u.age, u.sex, u.dob, u.address, u.city, u.state, u.country, u.income_range,
+               u.occupation, u.marital_status, u.risk_tolerance, u.email, u.security_question,
+               u.imap_email, u.imap_app_password, u.pdf_password,
+               u.onboarding_completed, u.onboarding_checklist_dismissed, u.cas_pdf_password,
+               u.pan_number, u.mobile_last4, u.oidc_sub, u.oidc_provider
+        FROM users u
+        LEFT JOIN families f ON u.family_id = f.id
+    """
+    conn = get_connection()
+    cursor = conn.cursor()
+    row = None
+    matched_by_email = False
+    try:
+        if sub_clean:
+            cursor.execute(base_sql + " WHERE u.oidc_sub = ?", (sub_clean,))
+            row = cursor.fetchone()
+        if not row and email_clean:
+            cursor.execute(base_sql + " WHERE LOWER(u.email) = ?", (email_clean,))
+            row = cursor.fetchone()
+            matched_by_email = bool(row)
+    finally:
+        conn.close()
+
+    if not row:
+        return None
+
+    user_dict = _row_to_user_dict(row)
+    if matched_by_email and sub_clean and not user_dict.get("oidc_sub"):
+        link_user_oidc(user_dict["username"], sub_clean, provider=provider)
+        user_dict["oidc_sub"] = sub_clean
+        user_dict["oidc_provider"] = provider
+    return user_dict
+
+
+def link_user_oidc(username: str, oidc_sub: str, provider: str = "oidc") -> bool:
+    if not username or not oidc_sub:
+        return False
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "UPDATE users SET oidc_sub = ?, oidc_provider = ? WHERE LOWER(username) = ?",
+            (oidc_sub.strip(), (provider or "oidc").strip().lower(), username.strip().lower()),
+        )
+        conn.commit()
+        return True
+    except Exception as e:
+        print(f"link_user_oidc error: {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def unlink_user_oidc(username: str) -> bool:
+    if not username:
+        return False
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "UPDATE users SET oidc_sub = '', oidc_provider = '' WHERE LOWER(username) = ?",
+            (username.strip().lower(),),
+        )
+        conn.commit()
+        return True
+    except Exception as e:
+        print(f"unlink_user_oidc error: {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def create_oidc_family(
+    family_name: str,
+    username: str,
+    full_name: str,
+    email: str,
+    oidc_sub: str,
+    provider: str = "auth0",
+) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+    """Provision a new household for a first-time Biometric/Passkey user."""
+    random_pwd = secrets.token_urlsafe(24)
+    ok, msg, u_info = create_family(
+        family_name=family_name,
+        admin_username=username,
+        password=random_pwd,
+        full_name=full_name,
+        email=email,
+        security_question="Biometric / Passkey Login Enabled",
+        security_answer=secrets.token_urlsafe(16),
+    )
+    if not ok or not u_info:
+        return ok, msg, u_info
+    link_user_oidc(u_info["username"], oidc_sub, provider=provider)
+    u_info["oidc_sub"] = oidc_sub
+    u_info["oidc_provider"] = provider
+    return True, msg, u_info
+
+
+def join_oidc_family_by_code(
+    family_code: str,
+    username: str,
+    full_name: str,
+    email: str,
+    oidc_sub: str,
+    provider: str = "auth0",
+) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+    """Join an existing household for a first-time Biometric/Passkey user."""
+    random_pwd = secrets.token_urlsafe(24)
+    ok, msg, u_info = join_family_by_code(
+        family_code=family_code,
+        username=username,
+        password=random_pwd,
+        full_name=full_name,
+        role="Member",
+        email=email,
+        security_question="Biometric / Passkey Login Enabled",
+        security_answer=secrets.token_urlsafe(16),
+    )
+    if not ok or not u_info:
+        return ok, msg, u_info
+    link_user_oidc(u_info["username"], oidc_sub, provider=provider)
+    u_info["oidc_sub"] = oidc_sub
+    u_info["oidc_provider"] = provider
+    return True, msg, u_info

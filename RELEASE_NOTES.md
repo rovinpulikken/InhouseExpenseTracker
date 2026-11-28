@@ -1,5 +1,19 @@
 # Release Notes
 
+## v1.23.0 (2026-11-28)
+### Added — Biometric / Passkey Login (Face ID, Touch ID, Android Fingerprint & Windows Hello)
+- **Native OIDC Biometric / Passkey Helper (`biometric_auth.py`, `requirements.txt`):**
+  - Added `biometric_auth.py` wrapping Streamlit's native top-level OIDC authentication (`st.login()`, `st.user`, `st.logout()`), bypassing sandboxed iframe WebAuthn restrictions cleanly on Streamlit Community Cloud.
+  - Supports **Auth0 Passkeys** (`[auth.auth0]`), **Google OIDC** (`[auth.google]`), Microsoft/Okta, or a single unnamed `[auth]` block in Streamlit Secrets, degrading gracefully to standard username/password login whenever `[auth]` is not configured.
+  - Updated `requirements.txt` with `streamlit>=1.42.0` and `Authlib>=1.3.2`.
+- **Database OIDC Identity Linking & Household Provisioning (`database.py`):**
+  - Added idempotent `users.oidc_sub` and `users.oidc_provider` migrations.
+  - Added `get_user_by_oidc_sub_or_email()` (with automatic verified-email linking and transparent Fernet decryption of sensitive fields), `link_user_oidc()`, `unlink_user_oidc()`, `create_oidc_family()`, and `join_oidc_family_by_code()`.
+- **Login Flow, Beta Gate Enforcement & Security Settings (`app.py`, `views/settings.py`):**
+  - Added 1-tap `🔐 Sign in with Biometrics / Passkey` button(s) on the Sign In screen, automatic sign-in for matched accounts, a 1-step "Create My Household / Join Existing Family" completion flow for first-time biometric sign-ups (enforcing the 200-seat beta cap and optional invite code), and clean `st.logout()` on Sign Out.
+  - Added a **🔐 Biometric / Passkey Login** card in `Settings → Security` to inspect link status, link an existing password account, or unlink biometric login at any time.
+- **Unit Tests (`test_app.py`):** Added `test_biometric_oidc_auth_and_linking` covering `[auth]` Secrets parsing, email auto-linking, encrypted field decryption, unlink/re-link, and OIDC household creation/joining.
+
 ## v1.22.2 (2026-11-28)
 ### Fixed — `ImportError` on `database.get_beta_user_count` During Streamlit Cloud Hot-Reload
 - **Root Cause:** During live Streamlit Cloud hot-reloads without worker reboot, cached `sys.modules` entries for `database`, `data_layer`, and `onboarding` from an earlier deploy did not yet expose `v1.22.0` symbols (`get_beta_user_count`, `get_beta_config`, `open_beta_feedback_dialog`), causing `from database import get_beta_user_count` in `app.py` to raise `ImportError`.

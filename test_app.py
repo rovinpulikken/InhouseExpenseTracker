@@ -1767,6 +1767,126 @@ def test_closed_beta_readiness():
     print("✅ Closed-beta readiness (encryption, seat cap, AI quota, feedback, telemetry, erasure) test passed.")
 
 
+def test_biometric_oidc_auth_and_linking():
+    import biometric_auth
+    from database import (
+        authenticate_user,
+        create_oidc_family,
+        create_user,
+        get_user_by_oidc_sub_or_email,
+        join_oidc_family_by_code,
+        link_user_oidc,
+        unlink_user_oidc,
+        update_user_profile,
+    )
+
+    init_db()
+
+    # 1. Pure parser tests for [auth] Secrets shapes
+    assert biometric_auth.parse_oidc_providers_from_auth_dict({}) == []
+    assert biometric_auth.parse_oidc_providers_from_auth_dict({"redirect_uri": "https://x.app/oauth2callback"}) == []
+
+    # Named Auth0 + Google providers
+    provs = biometric_auth.parse_oidc_providers_from_auth_dict({
+        "redirect_uri": "https://fincompass.streamlit.app/oauth2callback",
+        "cookie_secret": "super-secret-cookie",
+        "auth0": {
+            "client_id": "a0_id",
+            "client_secret": "a0_sec",
+            "server_metadata_url": "https://my-tenant.auth0.com/.well-known/openid-configuration",
+        },
+        "google": {
+            "client_id": "g_id",
+            "client_secret": "g_sec",
+            "server_metadata_url": "https://accounts.google.com/.well-known/openid-configuration",
+        },
+    })
+    assert len(provs) == 2
+    assert provs[0]["key"] == "auth0" and "Biometrics / Passkey" in provs[0]["label"]
+    assert provs[1]["key"] == "google" and "Google" in provs[1]["label"]
+
+    # Unnamed single default [auth] provider
+    default_provs = biometric_auth.parse_oidc_providers_from_auth_dict({
+        "redirect_uri": "https://fincompass.streamlit.app/oauth2callback",
+        "cookie_secret": "super-secret-cookie",
+        "client_id": "single_id",
+        "client_secret": "single_sec",
+        "server_metadata_url": "https://my-tenant.auth0.com/.well-known/openid-configuration",
+    })
+    assert len(default_provs) == 1 and default_provs[0]["key"] is None
+
+    # Safe wrapper outside ScriptRunContext must never crash
+    assert biometric_auth.get_oidc_identity() is None
+
+    # 2. Auto-link existing password user by verified email & decrypt encrypted fields
+    create_user("bio_existing", "pass1234", "Priya Bio", role="Member", family_id=1)
+    assert update_user_profile("bio_existing", {
+        "email": "priya.bio@example.com",
+        "pan_number": "PQRSD5678M",
+    }) is True
+
+    matched = get_user_by_oidc_sub_or_email(
+        "auth0|passkey-priya-001", email="PRIYA.BIO@EXAMPLE.COM", provider="auth0"
+    )
+    assert matched is not None
+    assert matched["username"] == "bio_existing"
+    assert matched["oidc_sub"] == "auth0|passkey-priya-001"
+    assert matched["oidc_provider"] == "auth0"
+    assert matched["pan_number"] == "PQRSD5678M"
+
+    # Subsequent login by sub alone (even without email) finds the same user
+    matched_sub = get_user_by_oidc_sub_or_email("auth0|passkey-priya-001")
+    assert matched_sub is not None and matched_sub["username"] == "bio_existing"
+
+    # Unlinking clears oidc_sub so sub lookup no longer matches
+    assert unlink_user_oidc("bio_existing") is True
+    assert get_user_by_oidc_sub_or_email("auth0|passkey-priya-001") is None
+    # Re-link manually
+    assert link_user_oidc("bio_existing", "auth0|passkey-priya-001", "auth0") is True
+    assert get_user_by_oidc_sub_or_email("auth0|passkey-priya-001")["username"] == "bio_existing"
+
+    # 3. Provision a brand-new OIDC household (Create Family)
+    ok_fam, msg_fam, fam_user = create_oidc_family(
+        family_name="Mehta Passkey Family",
+        username="aarav_mehta",
+        full_name="Aarav Mehta",
+        email="aarav.mehta@example.com",
+        oidc_sub="auth0|aarav-001",
+        provider="auth0",
+    )
+    assert ok_fam is True, msg_fam
+    assert fam_user is not None and fam_user["role"] == "Admin"
+    assert fam_user["oidc_sub"] == "auth0|aarav-001"
+    fam_code = fam_user["family_code"]
+    assert fam_code
+
+    # 4. Provision a second OIDC user joining that household by invite code
+    ok_join, msg_join, join_user = join_oidc_family_by_code(
+        family_code=fam_code,
+        username="diya_mehta",
+        full_name="Diya Mehta",
+        email="diya.mehta@example.com",
+        oidc_sub="google-oauth2|diya-002",
+        provider="google",
+    )
+    assert ok_join is True, msg_join
+    assert join_user is not None and join_user["family_id"] == fam_user["family_id"]
+    assert join_user["role"] == "Member"
+
+    # Invalid family code cleanly rejected
+    ok_bad, _, bad_user = join_oidc_family_by_code(
+        family_code="INVALID-CODE-999",
+        username="nobody_user",
+        full_name="Nobody",
+        email="nobody@example.com",
+        oidc_sub="auth0|nobody-999",
+        provider="auth0",
+    )
+    assert ok_bad is False and bad_user is None
+
+    print("✅ Biometric / Passkey OIDC login, auto-linking & household provisioning test passed.")
+
+
 if __name__ == "__main__":
     try:
         test_strict_uploaded_date_enforcement()
@@ -1800,6 +1920,7 @@ if __name__ == "__main__":
         test_email_investment_sync_and_reconciliation()
         test_auto_pdf_password_resolver()
         test_closed_beta_readiness()
+        test_biometric_oidc_auth_and_linking()
         print("🎉 All test suite assertions passed successfully!")
     finally:
         if os.path.exists(database.DB_PATH):

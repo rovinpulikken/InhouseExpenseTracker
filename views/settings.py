@@ -276,6 +276,37 @@ def _render_security(current_user) -> None:
                     st.toast("✅ Recovery info updated!")
                     st.rerun()
 
+    st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+    import biometric_auth
+    import database as _db
+    with st.container(border=True):
+        st.markdown("##### 🔐 Biometric / Passkey Login *(Face ID · Touch ID · Fingerprint)*")
+        linked_sub = str(current_user.get("oidc_sub") or "").strip()
+        linked_prov = str(current_user.get("oidc_provider") or "OIDC").upper()
+        providers = biometric_auth.get_configured_oidc_providers()
+        if linked_sub:
+            st.success(f"✅ Biometric / Passkey Login is linked via **{linked_prov}**.")
+            if st.button("🔓 Unlink Biometric Login", key="set_unlink_bio"):
+                if _db.unlink_user_oidc(current_user["username"]):
+                    st.session_state["user"]["oidc_sub"] = ""
+                    st.session_state["user"]["oidc_provider"] = ""
+                    st.toast("Biometric login unlinked. You can still sign in with username & password.")
+                    st.rerun()
+        elif providers:
+            rec_em = str(current_user.get("email") or "").strip()
+            st.caption(
+                f"Tap below to verify with Face ID / Touch ID / Windows Hello. "
+                f"Make sure your Recovery Email (`{rec_em or 'not set'}`) matches your Passkey account email for instant auto-linking."
+            )
+            for idx, prov in enumerate(providers):
+                if st.button(prov["label"], key=f"set_link_bio_{idx}", type="primary", use_container_width=True):
+                    biometric_auth.trigger_biometric_login(prov["key"])
+        else:
+            st.caption(
+                "Biometric / Passkey login is ready in code and activates automatically once `[auth]` "
+                "(Auth0 Passkeys or Google OIDC) is added to Streamlit Cloud Secrets."
+            )
+
 
 def _render_family(current_user, user_family_id) -> None:
     fam_name = current_user.get("family_name", "Primary Household")

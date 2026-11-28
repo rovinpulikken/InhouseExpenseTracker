@@ -18,7 +18,11 @@ import importlib
 import streamlit as st
 
 import database
-if not hasattr(database, "get_beta_user_count") or not hasattr(database, "delete_user_account_and_data"):
+if (
+    not hasattr(database, "get_beta_user_count")
+    or not hasattr(database, "delete_user_account_and_data")
+    or not hasattr(database, "get_user_by_oidc_sub_or_email")
+):
     importlib.reload(database)
 
 from database import (
@@ -38,8 +42,12 @@ from database import (
     verify_recovery_otp,
     clear_recovery_otp,
     get_beta_user_count,
+    get_user_by_oidc_sub_or_email,
+    create_oidc_family,
+    join_oidc_family_by_code,
 )
 from email_utils import send_otp_email
+import biometric_auth
 import data_layer
 if not hasattr(data_layer, "get_beta_config") or not hasattr(data_layer, "consume_ai_quota"):
     importlib.reload(data_layer)
@@ -168,6 +176,77 @@ def _render_auth_screen() -> None:
             unsafe_allow_html=True,
         )
 
+        # ── Handle returning Biometric / Passkey (OIDC) authentication ────
+        oidc_id = biometric_auth.get_oidc_identity()
+        if oidc_id:
+            existing_u = get_user_by_oidc_sub_or_email(
+                oidc_id["sub"], oidc_id["email"], provider=oidc_id["provider"]
+            )
+            if existing_u:
+                st.session_state["user"] = existing_u
+                st.session_state["_active_family_id"] = existing_u.get("family_id", 1)
+                st.session_state["_auth_via_oidc"] = True
+                data_layer.log_event(existing_u, "biometric_login", page_name="auth")
+                st.rerun()
+            else:
+                st.success(f"🔐 Verified via Biometrics / Passkey (**{oidc_id['email'] or oidc_id['name']}**)")
+                st.caption("Complete one quick step to link your household workspace:")
+                if seats_left <= 0:
+                    st.warning(f"🔒 The Free Closed Beta has reached its {beta_max}-user cap. Please contact the admin.")
+                else:
+                    ot1, ot2 = st.tabs(["🏠 Create My Household", "👨‍👩‍👧 Join Existing Family"])
+                    default_uname = (oidc_id["email"].split("@")[0] if oidc_id["email"] else oidc_id["name"]).lower()
+                    default_uname = "".join(ch for ch in default_uname if ch.isalnum() or ch in ("_", "."))[:24] or "member"
+                    with ot1:
+                        with st.form("oidc_create_fam_form"):
+                            o_inv = st.text_input("Beta Invite Code", type="password", key="oidc_c_inv").strip() if beta_invite_req else ""
+                            _first_name = (oidc_id.get("name") or "").strip().split()[0] if (oidc_id.get("name") or "").strip() else "My"
+                            o_fam = st.text_input("Household Name", value=f"{_first_name}'s Household", key="oidc_c_fam")
+                            o_user = st.text_input("Username", value=default_uname, key="oidc_c_user").strip()
+                            o_full = st.text_input("Full Name", value=oidc_id["name"], key="oidc_c_full")
+                            if st.form_submit_button("🚀 Complete Setup", type="primary", use_container_width=True):
+                                if beta_invite_req and o_inv != beta_invite_req:
+                                    st.error("Invalid Beta Invite Code.")
+                                elif get_beta_user_count() >= beta_max:
+                                    st.error(f"Private Beta is currently full ({beta_max}/{beta_max} users).")
+                                else:
+                                    ok, msg, u_rec = create_oidc_family(o_fam, o_user, o_full, oidc_id["email"], oidc_id["sub"], oidc_id["provider"])
+                                    if ok and u_rec:
+                                        st.session_state["user"] = u_rec
+                                        st.session_state["_active_family_id"] = u_rec.get("family_id", 1)
+                                        st.session_state["_auth_via_oidc"] = True
+                                        data_layer.log_event(u_rec, "biometric_signup", page_name="auth")
+                                        data_layer.invalidate_data_cache()
+                                        st.rerun()
+                                    else:
+                                        st.error(msg)
+                    with ot2:
+                        with st.form("oidc_join_fam_form"):
+                            oj_inv = st.text_input("Beta Invite Code", type="password", key="oidc_j_inv").strip() if beta_invite_req else ""
+                            oj_code = st.text_input("Family Join Code", placeholder="e.g. FAM-PULIKKEN-92A1", key="oidc_j_code").strip()
+                            oj_user = st.text_input("Username", value=default_uname, key="oidc_j_user").strip()
+                            oj_full = st.text_input("Full Name", value=oidc_id["name"], key="oidc_j_full")
+                            if st.form_submit_button("👨‍👩‍👧 Join Household", type="primary", use_container_width=True):
+                                if beta_invite_req and oj_inv != beta_invite_req:
+                                    st.error("Invalid Beta Invite Code.")
+                                elif get_beta_user_count() >= beta_max:
+                                    st.error(f"Private Beta is currently full ({beta_max}/{beta_max} users).")
+                                else:
+                                    ok, msg, u_rec = join_oidc_family_by_code(oj_code, oj_user, oj_full, oidc_id["email"], oidc_id["sub"], oidc_id["provider"])
+                                    if ok and u_rec:
+                                        st.session_state["user"] = u_rec
+                                        st.session_state["_active_family_id"] = u_rec.get("family_id", 1)
+                                        st.session_state["_auth_via_oidc"] = True
+                                        data_layer.log_event(u_rec, "biometric_signup", page_name="auth")
+                                        data_layer.invalidate_data_cache()
+                                        st.rerun()
+                                    else:
+                                        st.error(msg)
+                if st.button("🚪 Cancel / Switch Account", use_container_width=True, key="oidc_cancel_btn"):
+                    biometric_auth.safe_oidc_logout()
+                    st.rerun()
+                return
+
         auth_tab1, auth_tab2, auth_tab3 = st.tabs([
             "🔑 Sign In",
             "🏠 Register Family",
@@ -175,6 +254,23 @@ def _render_auth_screen() -> None:
         ])
 
         with auth_tab1:
+            oidc_providers = biometric_auth.get_configured_oidc_providers()
+            if oidc_providers:
+                for p_idx, prov in enumerate(oidc_providers):
+                    if st.button(
+                        prov["label"],
+                        type="primary",
+                        use_container_width=True,
+                        key=f"btn_bio_login_{p_idx}_{prov['key'] or 'default'}",
+                        help=prov["description"],
+                    ):
+                        biometric_auth.trigger_biometric_login(prov["key"])
+                st.markdown(
+                    '<div style="text-align:center; font-size:0.78rem; color:#64748b; margin:8px 0 6px;">'
+                    '— or sign in with username &amp; password —</div>',
+                    unsafe_allow_html=True,
+                )
+
             with st.form("login_form"):
                 login_user = st.text_input("Username", placeholder="e.g. admin", key="login_username").strip()
                 login_pwd = st.text_input("Password", type="password", placeholder="••••••••", key="login_pwd")
@@ -576,7 +672,10 @@ else:
         unsafe_allow_html=True,
     )
     if st.sidebar.button("🚪 Sign Out", use_container_width=True, key="sb_sign_out"):
+        was_oidc = bool(st.session_state.get("_auth_via_oidc", False))
         st.session_state.clear()
+        if was_oidc:
+            biometric_auth.safe_oidc_logout()
         st.rerun()
 
     active_page_name = getattr(pg, "url_path", "") or getattr(pg, "title", "") or "home"
