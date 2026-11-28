@@ -14,7 +14,12 @@ repo_root = os.path.dirname(os.path.abspath(__file__))
 if repo_root not in sys.path:
     sys.path.insert(0, repo_root)
 
+import importlib
 import streamlit as st
+
+import database
+if not hasattr(database, "get_beta_user_count") or not hasattr(database, "delete_user_account_and_data"):
+    importlib.reload(database)
 
 from database import (
     init_db,
@@ -36,7 +41,11 @@ from database import (
 )
 from email_utils import send_otp_email
 import data_layer
+if not hasattr(data_layer, "get_beta_config") or not hasattr(data_layer, "consume_ai_quota"):
+    importlib.reload(data_layer)
 import onboarding
+if not hasattr(onboarding, "open_beta_feedback_dialog"):
+    importlib.reload(onboarding)
 import ui
 
 # Page Config

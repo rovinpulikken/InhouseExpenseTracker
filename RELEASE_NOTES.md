@@ -1,5 +1,10 @@
 # Release Notes
 
+## v1.22.2 (2026-11-28)
+### Fixed — `ImportError` on `database.get_beta_user_count` During Streamlit Cloud Hot-Reload
+- **Root Cause:** During live Streamlit Cloud hot-reloads without worker reboot, cached `sys.modules` entries for `database`, `data_layer`, and `onboarding` from an earlier deploy did not yet expose `v1.22.0` symbols (`get_beta_user_count`, `get_beta_config`, `open_beta_feedback_dialog`), causing `from database import get_beta_user_count` in `app.py` to raise `ImportError`.
+- **Fix (`app.py`):** Added lightweight `hasattr`-guarded `importlib.reload()` checks for `database`, `data_layer`, and `onboarding` before importing symbols in `app.py` (zero overhead when fresh; automatically reloads stale modules and triggers new table migrations via `init_db()` on hot-reload).
+
 ## v1.22.1 (2026-11-28)
 ### Changed — Increased Default Closed-Beta Seat Cap to 200
 - Updated the default `BETA_MAX_USERS` capacity in `data_layer.get_beta_config()` from `20` to `200` seats (still overridable via `BETA_MAX_USERS` in environment or Streamlit Secrets) and updated unit test assertions in `test_app.py`.
