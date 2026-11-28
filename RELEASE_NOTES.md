@@ -1,5 +1,9 @@
 # Release Notes
 
+## v1.21.1 (2026-11-28)
+### Added — Architecture & Design Documentation (`ARCHITECTURE.md`)
+- Added comprehensive [ARCHITECTURE.md](ARCHITECTURE.md) documenting FinCompass `v1.21.0`: high-level system architecture, mobile-first navigation and UI patterns, 15-table entity-relationship data model, Turso Hrana v2 resilience & caching sequence, smart email sync + 100% local PDF unlock + cross-validation pipeline, hybrid reporting & wealth/tax engines, security controls, codebase module inventory, and testing governance.
+
 ## v1.21.0 (2026-11-27)
 ### Added — 100% Local Auto-Unlock for Encrypted Financial PDFs from Email Instructions
 - **Local Email-Instruction PDF Password Resolver (`pdf_password_resolver.py`):**
