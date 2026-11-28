@@ -767,3 +767,52 @@ def render_page_help_popover(page_key: str) -> None:
         if st.button("🧭 Open Full Navigation Guide", key=f"pop_open_ng_{page_key}", use_container_width=True):
             st.session_state["_open_nav_guide"] = True
             st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# CLOSED BETA: IN-APP FEEDBACK MODAL (@st.dialog)
+# ---------------------------------------------------------------------------
+@st.dialog("💬 Send Beta Feedback", width="medium")
+def open_beta_feedback_dialog(
+    current_user: Dict[str, Any],
+    user_family_id: Optional[int],
+    active_page: str = "",
+) -> None:
+    """Compact modal allowing closed-beta testers to report bugs or share product feedback."""
+    st.caption("Your feedback goes directly to the FinCompass team and helps shape the product.")
+    with st.form("beta_feedback_form"):
+        c1, c2 = st.columns(2)
+        rating = c1.select_slider(
+            "Overall Experience",
+            options=[1, 2, 3, 4, 5],
+            value=5,
+            format_func=lambda x: "⭐" * x,
+        )
+        category = c2.selectbox(
+            "Topic",
+            ["General", "Bug / Error", "UX / Navigation", "Email / PDF Sync", "Feature Idea"],
+        )
+        msg = st.text_area(
+            "What worked well or what frustrated you?",
+            placeholder="e.g., HDFC PDF unlocked cleanly, or I couldn't find how to...",
+            height=110,
+        )
+        if st.form_submit_button("🚀 Submit Feedback", type="primary", use_container_width=True):
+            if not msg.strip():
+                st.warning("Please enter a short note before submitting.")
+            else:
+                ok = database.submit_beta_feedback(
+                    username=current_user.get("username", ""),
+                    family_id=user_family_id or 1,
+                    page_name=active_page or "app",
+                    rating=rating,
+                    category=category,
+                    message=msg.strip(),
+                )
+                if ok:
+                    data_layer.log_event(current_user, "beta_feedback", page_name=active_page)
+                    st.toast("🙏 Thank you! Your beta feedback has been recorded.")
+                    st.rerun()
+                else:
+                    st.error("Could not save feedback right now. Please try again.")
+

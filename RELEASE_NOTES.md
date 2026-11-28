@@ -1,5 +1,19 @@
 # Release Notes
 
+## v1.22.0 (2026-11-28)
+### Added — 20-User Closed-Beta Readiness Bundle (Encryption, Invite Cap, AI Quota, Feedback, Telemetry & Self-Delete)
+- **Fernet Encryption at Rest (`crypto_utils.py`, `database.py`):**
+  - Transparently encrypts sensitive user credentials (`pan_number`, `imap_app_password`, `pdf_password`, `cas_pdf_password`, `gemini_api_key`) with an `enc::` prefix via `cryptography.fernet.Fernet` (keyed from optional `DATA_ENCRYPTION_KEY` in Secrets/env) while remaining 100% backward-compatible with existing plaintext rows.
+- **Invite-Only Gate, 20-User Cap & Beta Disclaimer (`app.py`, `data_layer.py`, `database.py`):**
+  - Added `BETA_MAX_USERS` (default `20`) and optional `BETA_INVITE_CODE` enforcement on both `Register Family` and `Join Family`, a live open-seats badge on the login screen, and a clear Private Beta privacy & non-SEBI disclaimer.
+- **Platform Beta AI Key Fallback + Daily Per-User Quota (`data_layer.py`, `views/settings.py`, `email_sync_ui.py`, `views/transactions.py`, `views/portfolio.py`):**
+  - Beta users automatically use the platform's Gemini API key (with a configurable `BETA_DAILY_AI_LIMIT`, default `20/day` tracked in `ai_usage_log`) without needing to create their own Google AI Studio key; users who add a personal key get unlimited usage.
+- **1-Click Account & Data Erasure (`database.py`, `views/settings.py`):**
+  - Added `delete_user_account_and_data()` and a confirmed `⚠️ Delete My Account & All Personal Data` expander in `Settings → Data` (built-in `admin` protected).
+- **In-App `💬 Beta Feedback` & Admin `📊 Beta Insights` (`onboarding.py`, `app.py`, `views/admin.py`):**
+  - Added a sidebar `💬 Feedback` modal saving ratings/comments to `beta_feedback`, lightweight non-blocking `event_log` telemetry, and a `📊 Beta Insights` sub-tab inside `👑 Admin` tracking beta seats, 7d/14d active users, feature adoption, and submitted feedback.
+- **Unit Tests (`test_app.py`):** Added `test_closed_beta_readiness` verifying Fernet encryption/passthrough, seat count, daily AI quota, feedback, telemetry summary, and cascade account deletion.
+
 ## v1.21.1 (2026-11-28)
 ### Added — Architecture & Design Documentation (`ARCHITECTURE.md`)
 - Added comprehensive [ARCHITECTURE.md](ARCHITECTURE.md) documenting FinCompass `v1.21.0`: high-level system architecture, mobile-first navigation and UI patterns, 15-table entity-relationship data model, Turso Hrana v2 resilience & caching sequence, smart email sync + 100% local PDF unlock + cross-validation pipeline, hybrid reporting & wealth/tax engines, security controls, codebase module inventory, and testing governance.

@@ -1676,6 +1676,97 @@ def test_auto_pdf_password_resolver():
     print("✅ 100% local auto PDF password resolver & learned pattern test passed.")
 
 
+def test_closed_beta_readiness():
+    import crypto_utils
+    import data_layer
+    from database import (
+        authenticate_user,
+        create_user,
+        delete_user_account_and_data,
+        get_all_beta_feedback,
+        get_beta_usage_summary,
+        get_beta_user_count,
+        get_connection,
+        get_daily_ai_usage,
+        log_usage_event,
+        record_ai_usage,
+        submit_beta_feedback,
+        update_user_profile,
+    )
+
+    init_db()
+
+    # 1. Fernet encryption at rest + legacy plaintext passthrough
+    raw_pan = "ABCDE1234F"
+    enc_pan = crypto_utils.encrypt_secret(raw_pan)
+    assert enc_pan.startswith("enc::") and raw_pan not in enc_pan
+    assert crypto_utils.decrypt_secret(enc_pan) == raw_pan
+    assert crypto_utils.decrypt_secret("LEGACY_PLAIN_VALUE") == "LEGACY_PLAIN_VALUE"
+    assert crypto_utils.encrypt_secret("") == ""
+
+    # 2. Verify DB stores sensitive user fields encrypted and authenticates back decrypted
+    create_user("beta_alice", "pass1234", "Alice Beta", role="Member", family_id=1)
+    assert update_user_profile("beta_alice", {
+        "pan_number": "XYZAB9876K",
+        "imap_app_password": "abcd efgh ijkl mnop",
+        "pdf_password": "ALIC0101",
+        "cas_pdf_password": "XYZAB9876K",
+    }) is True
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT pan_number, imap_app_password, pdf_password FROM users WHERE username = 'beta_alice'")
+    raw_row = cur.fetchone()
+    conn.close()
+    assert str(raw_row[0]).startswith("enc::") and "XYZAB9876K" not in str(raw_row[0])
+    assert str(raw_row[1]).startswith("enc::")
+    assert str(raw_row[2]).startswith("enc::")
+
+    u_alice = authenticate_user("beta_alice", "pass1234")
+    assert u_alice["pan_number"] == "XYZAB9876K"
+    assert u_alice["imap_app_password"] == "abcd efgh ijkl mnop"
+    assert u_alice["pdf_password"] == "ALIC0101"
+
+    # 3. Beta user seat counter (excludes built-in 'admin')
+    assert get_beta_user_count() >= 1
+    cfg = data_layer.get_beta_config()
+    assert cfg["max_users"] == 20 and cfg["daily_ai_limit"] == 20
+
+    # 4. Daily platform AI quota enforcement
+    assert get_daily_ai_usage("beta_alice") == 0
+    assert record_ai_usage("beta_alice", "email_sync") == 1
+    assert record_ai_usage("beta_alice", "statement_import") == 2
+    assert get_daily_ai_usage("beta_alice") == 2
+
+    # 5. Beta feedback & telemetry summary
+    assert submit_beta_feedback("beta_alice", 1, "portfolio", 5, "Email / PDF Sync", "CAMS PDF auto-unlocked cleanly!") is True
+    fb_df = get_all_beta_feedback()
+    assert not fb_df.empty and "CAMS PDF auto-unlocked cleanly!" in fb_df["message"].tolist()
+
+    log_usage_event("beta_alice", 1, "view:portfolio", page_name="portfolio")
+    log_usage_event("beta_alice", 1, "email_sync", page_name="portfolio")
+    summary = get_beta_usage_summary()
+    assert summary["beta_users"] >= 1
+    assert summary["active_7d"] >= 1
+    assert summary["feedback_count"] >= 1 and summary["avg_rating"] > 0
+
+    # 6. Permanent self-delete account & cascade erasure (admin protected)
+    ok_adm, _, _ = delete_user_account_and_data("admin")
+    assert ok_adm is False
+
+    insert_expenses(
+        [{"date": "2026-11-20", "category": "Groceries & Provisions", "description": "Alice test", "amount": 500.0, "visibility": "Private", "transaction_type": "Expense"}],
+        source="Test", username="beta_alice", visibility="Private", family_id=1,
+    )
+    ok_del, _, counts = delete_user_account_and_data("beta_alice")
+    assert ok_del is True
+    assert counts["users"] == 1
+    assert counts["expenses"] >= 1
+    assert counts["ai_usage_log"] >= 2
+    assert authenticate_user("beta_alice", "pass1234") is None
+
+    print("✅ Closed-beta readiness (encryption, seat cap, AI quota, feedback, telemetry, erasure) test passed.")
+
+
 if __name__ == "__main__":
     try:
         test_strict_uploaded_date_enforcement()
@@ -1708,6 +1799,7 @@ if __name__ == "__main__":
         test_onboarding_state_and_navigation_guides()
         test_email_investment_sync_and_reconciliation()
         test_auto_pdf_password_resolver()
+        test_closed_beta_readiness()
         print("🎉 All test suite assertions passed successfully!")
     finally:
         if os.path.exists(database.DB_PATH):

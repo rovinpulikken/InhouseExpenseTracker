@@ -31,13 +31,15 @@ def render() -> None:
         help_key="admin",
     )
 
-    sub_opts = ["👥 Users & Roles", "🗄️ Raw DB Log"]
+    sub_opts = ["👥 Users & Roles", "📊 Beta Insights", "🗄️ Raw DB Log"]
     default_sub = ui.consume_target_sub("admin", sub_opts, sub_opts[0])
     active_sub = ui.segmented_pills("Admin Section", sub_opts, key="adm_sub_nav", default=default_sub)
     st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
 
     if active_sub == "👥 Users & Roles":
         _render_users(current_user, user_family_id)
+    elif active_sub == "📊 Beta Insights":
+        _render_beta_insights()
     else:
         _render_raw_db_log(current_user, user_family_id, is_super_admin)
 
@@ -159,4 +161,45 @@ def _render_raw_db_log(current_user, user_family_id, is_super_admin: bool) -> No
             mime="text/csv",
             use_container_width=True,
         )
+
+
+def _render_beta_insights() -> None:
+    import database
+    cfg = data_layer.get_beta_config()
+    summary = database.get_beta_usage_summary() if hasattr(database, "get_beta_usage_summary") else {
+        "beta_users": 0, "active_7d": 0, "active_14d": 0, "events_df": pd.DataFrame(), "feedback_count": 0, "avg_rating": 0.0
+    }
+    max_u = cfg["max_users"]
+    invite_status = "Invite Code Required" if cfg["invite_code"] else "Open (up to cap)"
+    ui.render_kpi_grid(
+        [
+            {"label": "Beta Seats Used", "value": f"{summary['beta_users']} / {max_u}", "sub": invite_status, "color": "#38bdf8"},
+            {"label": "Active (Last 7d)", "value": str(summary["active_7d"]), "sub": "Unique non-admin users", "color": "#34d399"},
+            {"label": "Active (Last 14d)", "value": str(summary["active_14d"]), "sub": "Retention signal", "color": "#a855f7"},
+            {"label": "Beta Feedback", "value": str(summary["feedback_count"]), "sub": f"Avg rating: {summary['avg_rating']}/5 ⭐", "color": "#fbbf24"},
+        ],
+        cols=4,
+    )
+
+    c1, c2 = st.columns([1, 1.3])
+    with c1:
+        st.markdown("##### 📈 Feature Adoption (Non-Admin Events)")
+        ev_df = summary.get("events_df", pd.DataFrame())
+        if ev_df is not None and not ev_df.empty:
+            st.dataframe(ev_df, use_container_width=True, hide_index=True)
+        else:
+            st.caption("No beta usage events recorded yet.")
+
+    with c2:
+        st.markdown("##### 💬 Submitted Beta Feedback")
+        fb_df = database.get_all_beta_feedback() if hasattr(database, "get_all_beta_feedback") else pd.DataFrame()
+        if fb_df is not None and not fb_df.empty:
+            st.dataframe(
+                fb_df[["username", "rating", "category", "page_name", "message", "created_at"]],
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.caption("No beta feedback submissions yet.")
+
 

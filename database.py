@@ -15,6 +15,9 @@ import urllib.error
 from typing import List, Dict, Any, Optional, Tuple
 import pandas as pd
 from config import get_indian_fy, get_indian_quarter, EXPENSE_CATEGORIES
+from crypto_utils import encrypt_secret, decrypt_secret
+
+SENSITIVE_USER_FIELDS = ("gemini_api_key", "imap_app_password", "pdf_password", "cas_pdf_password", "pan_number")
 
 DB_DIR = os.path.join(os.path.dirname(__file__), "data")
 DB_PATH = os.path.join(DB_DIR, "expenses.db")
@@ -802,6 +805,39 @@ def _run_db_migrations(cursor):
             UNIQUE(username, sender_domain)
         )
     """)
+
+    # 5d. Beta AI Quota, Feedback & Usage Telemetry Tables
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS ai_usage_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            action_type TEXT DEFAULT 'general',
+            used_date TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS beta_feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            family_id INTEGER DEFAULT 1,
+            page_name TEXT DEFAULT '',
+            rating INTEGER DEFAULT 5,
+            category TEXT DEFAULT 'General',
+            message TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS event_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            family_id INTEGER DEFAULT 1,
+            event_name TEXT NOT NULL,
+            page_name TEXT DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
         
     # 6. Debts Table
     cursor.execute("""
@@ -1277,6 +1313,9 @@ def authenticate_user(username: str, password_attempt: str) -> Optional[Dict[str
     
     if verify_password(user_dict["password_hash"], password_attempt):
         user_dict.pop("password_hash", None)
+        for _sf in SENSITIVE_USER_FIELDS:
+            if _sf in user_dict and user_dict[_sf]:
+                user_dict[_sf] = decrypt_secret(user_dict[_sf])
         return user_dict
     return None
 
@@ -1313,7 +1352,7 @@ def update_user_gemini_key(username: str, api_key: str) -> bool:
     try:
         conn = get_connection()
         cursor = conn.cursor()
-        cursor.execute("UPDATE users SET gemini_api_key = ? WHERE username = ?", (api_key.strip(), username.strip().lower()))
+        cursor.execute("UPDATE users SET gemini_api_key = ? WHERE username = ?", (encrypt_secret(api_key.strip()), username.strip().lower()))
         conn.commit()
         conn.close()
         return True
@@ -1343,7 +1382,7 @@ def update_user_profile(username: str, profile_data: dict) -> bool:
         for key, value in profile_data.items():
             if key in ["full_name", "age", "sex", "dob", "address", "city", "state", "country", "income_range", "occupation", "marital_status", "risk_tolerance", "gemini_api_key", "imap_email", "imap_app_password", "pdf_password", "cas_pdf_password", "pan_number", "mobile_last4"]:
                 update_fields.append(f"{key} = ?")
-                params.append(value)
+                params.append(encrypt_secret(value) if key in SENSITIVE_USER_FIELDS else value)
                 
         if not update_fields:
             return False
@@ -2982,7 +3021,7 @@ def get_admin_gemini_api_key() -> str:
     row = cursor.fetchone()
     conn.close()
     if row and row[0]:
-        return row[0]
+        return decrypt_secret(row[0])
     return ""
 
 def save_retirement_plan(username: str, family_id: int, plan_data: dict, plan_name: str = "Last Run") -> bool:
@@ -3462,5 +3501,237 @@ def clear_pdf_password_patterns(username: str) -> int:
         return deleted
     except Exception:
         return 0
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# CLOSED BETA HELPERS: SEAT CAP, DAILY AI QUOTA, FEEDBACK, TELEMETRY & ERASURE
+# ---------------------------------------------------------------------------
+def get_beta_user_count() -> int:
+    """Count registered beta users (excluding built-in 'admin' account)."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT COUNT(*) FROM users WHERE LOWER(username) != 'admin'")
+        row = cursor.fetchone()
+        return int(row[0] or 0) if row else 0
+    except Exception:
+        return 0
+    finally:
+        conn.close()
+
+
+def get_daily_ai_usage(username: str, date_str: Optional[str] = None) -> int:
+    """Return how many platform-key AI actions a user has consumed today."""
+    if not username:
+        return 0
+    target_d = date_str or datetime.date.today().isoformat()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "SELECT COUNT(*) FROM ai_usage_log WHERE username = ? AND used_date = ?",
+            (username.strip().lower(), target_d),
+        )
+        row = cursor.fetchone()
+        return int(row[0] or 0) if row else 0
+    except Exception:
+        return 0
+    finally:
+        conn.close()
+
+
+def record_ai_usage(username: str, action_type: str = "general", date_str: Optional[str] = None) -> int:
+    """Log one platform-key AI usage event and return updated count for today."""
+    if not username:
+        return 0
+    target_d = date_str or datetime.date.today().isoformat()
+    uname = username.strip().lower()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "INSERT INTO ai_usage_log (username, action_type, used_date) VALUES (?, ?, ?)",
+            (uname, str(action_type or "general")[:64], target_d),
+        )
+        conn.commit()
+    except Exception as e:
+        print(f"record_ai_usage error: {e}")
+    finally:
+        conn.close()
+    return get_daily_ai_usage(uname, date_str=target_d)
+
+
+def submit_beta_feedback(
+    username: str,
+    family_id: int,
+    page_name: str,
+    rating: int,
+    category: str,
+    message: str,
+) -> bool:
+    if not username or not str(message or "").strip():
+        return False
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            """
+            INSERT INTO beta_feedback (username, family_id, page_name, rating, category, message)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                username.strip().lower(),
+                int(family_id or 1),
+                str(page_name or "")[:64],
+                max(1, min(5, int(rating or 5))),
+                str(category or "General")[:48],
+                str(message).strip()[:2000],
+            ),
+        )
+        conn.commit()
+        return True
+    except Exception as e:
+        print(f"submit_beta_feedback error: {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def get_all_beta_feedback() -> pd.DataFrame:
+    conn = get_connection()
+    try:
+        return pd.read_sql_query(
+            "SELECT id, username, page_name, rating, category, message, created_at FROM beta_feedback ORDER BY created_at DESC",
+            conn,
+        )
+    except Exception:
+        return pd.DataFrame(columns=["id", "username", "page_name", "rating", "category", "message", "created_at"])
+    finally:
+        conn.close()
+
+
+def log_usage_event(
+    username: str,
+    family_id: Optional[int],
+    event_name: str,
+    page_name: str = "",
+) -> None:
+    if not username or not event_name:
+        return
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "INSERT INTO event_log (username, family_id, event_name, page_name) VALUES (?, ?, ?, ?)",
+            (username.strip().lower(), int(family_id or 1), str(event_name)[:64], str(page_name or "")[:64]),
+        )
+        conn.commit()
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+
+def get_beta_usage_summary() -> Dict[str, Any]:
+    """Return closed-beta engagement metrics for the Admin Console."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        beta_users = get_beta_user_count()
+        d7 = (datetime.datetime.now() - datetime.timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+        d14 = (datetime.datetime.now() - datetime.timedelta(days=14)).strftime("%Y-%m-%d %H:%M:%S")
+        cursor.execute(
+            "SELECT COUNT(DISTINCT username) FROM event_log WHERE created_at >= ? AND LOWER(username) != 'admin'",
+            (d7,),
+        )
+        active_7d = int((cursor.fetchone() or [0])[0] or 0)
+        cursor.execute(
+            "SELECT COUNT(DISTINCT username) FROM event_log WHERE created_at >= ? AND LOWER(username) != 'admin'",
+            (d14,),
+        )
+        active_14d = int((cursor.fetchone() or [0])[0] or 0)
+
+        events_df = pd.read_sql_query(
+            """
+            SELECT event_name, COUNT(*) AS hits, COUNT(DISTINCT username) AS unique_users
+            FROM event_log
+            WHERE LOWER(username) != 'admin'
+            GROUP BY event_name
+            ORDER BY hits DESC
+            """,
+            conn,
+        )
+        fb_df = pd.read_sql_query(
+            "SELECT rating FROM beta_feedback",
+            conn,
+        )
+        avg_rating = float(fb_df["rating"].mean()) if not fb_df.empty else 0.0
+        return {
+            "beta_users": beta_users,
+            "active_7d": active_7d,
+            "active_14d": active_14d,
+            "events_df": events_df,
+            "feedback_count": len(fb_df),
+            "avg_rating": round(avg_rating, 2),
+        }
+    except Exception as e:
+        print(f"get_beta_usage_summary error: {e}")
+        return {
+            "beta_users": 0,
+            "active_7d": 0,
+            "active_14d": 0,
+            "events_df": pd.DataFrame(),
+            "feedback_count": 0,
+            "avg_rating": 0.0,
+        }
+    finally:
+        conn.close()
+
+
+def delete_user_account_and_data(username: str) -> Tuple[bool, str, Dict[str, int]]:
+    """
+    Permanently erase a user account and all personal records owned by that username
+    across every user-scoped table. Built-in 'admin' is protected from self-deletion.
+    """
+    uname = (username or "").strip().lower()
+    if not uname:
+        return False, "Invalid username.", {}
+    if uname == "admin":
+        return False, "Built-in Super Admin account cannot be self-deleted.", {}
+
+    tables = [
+        "expenses",
+        "investments",
+        "income_sources",
+        "tax_deductions",
+        "capital_gains_entries",
+        "saved_retirement_plans",
+        "portfolio_snapshots",
+        "email_sync_log",
+        "pdf_password_patterns",
+        "ai_usage_log",
+        "event_log",
+        "beta_feedback",
+        "users",
+    ]
+    deleted_counts: Dict[str, int] = {}
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        for tbl in tables:
+            try:
+                cursor.execute(f"DELETE FROM {tbl} WHERE LOWER(username) = ?", (uname,))
+                rc = cursor.rowcount if cursor.rowcount and cursor.rowcount > 0 else 0
+                deleted_counts[tbl] = int(rc)
+            except Exception:
+                deleted_counts[tbl] = 0
+        conn.commit()
+        if deleted_counts.get("users", 0) == 0:
+            return False, f"User '{uname}' not found.", deleted_counts
+        return True, f"Account '{uname}' and all personal records were permanently deleted.", deleted_counts
+    except Exception as e:
+        return False, f"Error deleting account: {e}", deleted_counts
     finally:
         conn.close()

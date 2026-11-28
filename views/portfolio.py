@@ -90,6 +90,11 @@ def _add_holdings_body(current_user, user_family_id) -> None:
             )
         if uf and st.button("🚀 Parse & Import", type="primary", use_container_width=True, key="port_stmt_parse"):
             api_key = data_layer.get_gemini_api_key(current_user)
+            ok_q, q_msg = data_layer.consume_ai_quota(current_user, action_type="portfolio_import")
+            if not ok_q and api_key:
+                st.error(q_msg)
+                return
+            data_layer.log_event(current_user, "portfolio_import", page_name="portfolio")
             with st.spinner("Parsing broker statement..."):
                 try:
                     email_sync_ui._ensure_fresh_sync_modules()

@@ -28,6 +28,37 @@ def invalidate_data_cache() -> None:
     st.cache_data.clear()
 
 
+def _read_config_val(name: str, default: str = "") -> str:
+    val = os.environ.get(name, "").strip()
+    if val:
+        return val
+    try:
+        s_val = st.secrets.get(name, "")
+        if s_val is not None and str(s_val).strip():
+            return str(s_val).strip()
+    except Exception:
+        pass
+    return default
+
+
+def get_beta_config() -> Dict[str, Any]:
+    """Return closed-beta runtime configuration from env or Streamlit Secrets."""
+    try:
+        max_users = int(_read_config_val("BETA_MAX_USERS", "20"))
+    except ValueError:
+        max_users = 20
+    try:
+        daily_ai_limit = int(_read_config_val("BETA_DAILY_AI_LIMIT", "20"))
+    except ValueError:
+        daily_ai_limit = 20
+    invite_code = _read_config_val("BETA_INVITE_CODE", "")
+    return {
+        "max_users": max(1, max_users),
+        "invite_code": invite_code,
+        "daily_ai_limit": max(1, daily_ai_limit),
+    }
+
+
 def get_gemini_api_key(current_user: Optional[Dict[str, Any]] = None) -> str:
     """Resolve Gemini API key from user profile, admin profile, env, or secrets."""
     user_key = (current_user or {}).get("gemini_api_key") or ""
@@ -43,6 +74,72 @@ def get_gemini_api_key(current_user: Optional[Dict[str, Any]] = None) -> str:
         return st.secrets.get("GEMINI_API_KEY", "") or ""
     except Exception:
         return ""
+
+
+def get_ai_quota_status(current_user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Return daily platform AI quota status for the active user."""
+    cfg = get_beta_config()
+    daily_limit = cfg["daily_ai_limit"]
+    has_own_key = bool((current_user or {}).get("gemini_api_key"))
+    resolved_key = get_gemini_api_key(current_user)
+    if has_own_key:
+        return {
+            "has_own_key": True,
+            "using_platform_key": False,
+            "has_any_key": True,
+            "used_today": 0,
+            "daily_limit": daily_limit,
+            "remaining": daily_limit,
+            "allowed": True,
+        }
+    uname = (current_user or {}).get("username") or ""
+    used = database.get_daily_ai_usage(uname) if (uname and hasattr(database, "get_daily_ai_usage")) else 0
+    remaining = max(0, daily_limit - used)
+    return {
+        "has_own_key": False,
+        "using_platform_key": bool(resolved_key),
+        "has_any_key": bool(resolved_key),
+        "used_today": used,
+        "daily_limit": daily_limit,
+        "remaining": remaining,
+        "allowed": bool(resolved_key) and (used < daily_limit),
+    }
+
+
+def consume_ai_quota(current_user: Optional[Dict[str, Any]], action_type: str = "general"):
+    """
+    Check & consume 1 unit of the user's daily platform-key AI quota.
+    Users who provide their own Gemini API key have unlimited usage.
+    Returns (allowed: bool, error_message: str).
+    """
+    status = get_ai_quota_status(current_user)
+    if status["has_own_key"]:
+        return True, ""
+    if not status["has_any_key"]:
+        return False, "Gemini API Key is not configured. Ask the Beta Admin or add your own key in Settings → Integrations."
+    if not status["allowed"]:
+        return (
+            False,
+            f"Daily Beta AI limit reached ({status['used_today']}/{status['daily_limit']} actions today). "
+            f"Try again tomorrow, or add your own free Gemini API key in Settings → Integrations for unlimited usage.",
+        )
+    uname = (current_user or {}).get("username") or ""
+    if uname and hasattr(database, "record_ai_usage") and not is_sandbox_mode():
+        database.record_ai_usage(uname, action_type=action_type)
+    return True, ""
+
+
+def log_event(current_user: Optional[Dict[str, Any]], event_name: str, page_name: str = "") -> None:
+    """Best-effort lightweight telemetry for closed-beta product insights."""
+    if is_sandbox_mode() or not current_user:
+        return
+    uname = current_user.get("username")
+    fid = st.session_state.get("_active_family_id", current_user.get("family_id", 1))
+    if uname and hasattr(database, "log_usage_event"):
+        try:
+            database.log_usage_event(uname, fid, event_name, page_name=page_name)
+        except Exception:
+            pass
 
 
 @st.cache_data(ttl=120, show_spinner=False)

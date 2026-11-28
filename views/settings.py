@@ -52,7 +52,7 @@ def render() -> None:
     elif active_sub == "🏠 Family":
         _render_family(current_user, user_family_id)
     else:
-        _render_data_and_about()
+        _render_data_and_about(current_user)
 
 
 def _render_profile(current_user, is_super_admin: bool) -> None:
@@ -157,7 +157,17 @@ def _render_profile(current_user, is_super_admin: bool) -> None:
 
 def _render_integrations(current_user) -> None:
     st.markdown("#### 🔌 AI & Statement Integrations")
-    st.caption("Configure your Gemini API key, Gmail IMAP credentials (unlocks Smart Email Sync in Import & Portfolio), and PDF statement passwords.")
+    st.caption("Configure your Gemini API key (optional during Beta), Gmail IMAP credentials, and PDF unlock details.")
+    q_stat = data_layer.get_ai_quota_status(current_user)
+    if q_stat["has_own_key"]:
+        st.success("🔑 **Personal Gemini API Key Active** — Unlimited AI parsing & advisory enabled.")
+    elif q_stat["using_platform_key"]:
+        st.info(
+            f"✨ **Free Beta Platform AI Active** — **{q_stat['used_today']} / {q_stat['daily_limit']}** AI actions used today "
+            f"(**{q_stat['remaining']}** remaining). Adding your own Gemini key below is optional."
+        )
+    else:
+        st.warning("No Gemini API key detected yet. Add your own free Google AI Studio key below to enable AI parsing.")
     with st.form("set_integrations_form"):
         api_key = st.text_input("Gemini API Key", value=current_user.get("gemini_api_key") or "", type="password", help="Used for AI statement parsing, portfolio optimization, and advisory.")
         imap_email = st.text_input("Gmail Address (IMAP Sync)", value=current_user.get("imap_email") or "", placeholder="your.email@gmail.com")
@@ -288,7 +298,7 @@ def _render_family(current_user, user_family_id) -> None:
         st.dataframe(pd.DataFrame(users)[["username", "full_name", "role"]], use_container_width=True, hide_index=True)
 
 
-def _render_data_and_about() -> None:
+def _render_data_and_about(current_user) -> None:
     st.markdown("#### 🌐 Cloud Database & Storage Status")
     db_type = get_db_type()
     if "Turso" in db_type and "fallback" not in db_type.lower():
@@ -315,6 +325,41 @@ def _render_data_and_about() -> None:
             ui.navigate_to("reports", sub_tab="📦 Exports")
 
     st.markdown("---")
+    with st.expander("⚠️ Delete My Account & All Personal Data"):
+        uname = str(current_user.get("username") or "").strip().lower()
+        if uname == "admin":
+            st.info("The built-in Super Admin account cannot be self-deleted.")
+        else:
+            st.warning(
+                "This permanently deletes your login account and **all personal records** "
+                "(expenses, investments, income sources, tax deductions, retirement plans, email sync logs, and saved PDF patterns). "
+                "Export your CSV backups from **Reports → Exports** first if needed."
+            )
+            confirm_in = st.text_input(
+                f"Type your username (`{uname}`) to confirm permanent deletion:",
+                key="set_del_acct_confirm",
+            ).strip().lower()
+            if st.button(
+                "🗑️ Permanently Delete My Account & Data",
+                use_container_width=True,
+                key="set_del_acct_btn",
+                disabled=(confirm_in != uname),
+            ):
+                import database
+                ok, msg, _ = database.delete_user_account_and_data(uname)
+                if ok:
+                    data_layer.invalidate_data_cache()
+                    st.session_state.clear()
+                    st.success(msg)
+                    st.rerun()
+                else:
+                    st.error(msg)
+
+    st.markdown("---")
     st.markdown("#### ℹ️ About FinCompass")
-    st.caption("FinCompass: Smart Financial Hub — Mobile-first Household Expense Tracker, Portfolio Analyzer, Retirement & India Tax Planner.")
+    st.caption(
+        "FinCompass: Smart Financial Hub (Private Beta) — Mobile-first Household Expense Tracker, "
+        "Portfolio Analyzer, Retirement & India Tax Planner. Sensitive credentials are encrypted at rest; "
+        "outputs are for personal tracking and educational purposes, not SEBI-registered investment advice."
+    )
 

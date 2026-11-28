@@ -142,9 +142,14 @@ def render_smart_email_sync(
 
     if scan_clicked:
         api_key = data_layer.get_gemini_api_key(current_user)
+        ok_quota, quota_msg = data_layer.consume_ai_quota(current_user, action_type="email_sync")
+        if not ok_quota:
+            st.error(quota_msg)
+            return
         if not api_key:
             st.error("Gemini API Key required for AI extraction. Add it in **Settings → Integrations**.")
             return
+        data_layer.log_event(current_user, "email_sync", page_name=key_prefix)
 
         skip_ids = set() if rescan_all else database.get_processed_email_ids(current_user["username"])
         try:

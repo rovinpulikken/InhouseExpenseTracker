@@ -411,9 +411,13 @@ def _render_import(current_user, user_family_id, view_mode: str) -> None:
                         else:
                             st.warning(f"⚠️ {uf.name}: {msg}")
                     else:
-                        if not gemini_api_key:
+                        ok_q, q_msg = data_layer.consume_ai_quota(current_user, action_type="statement_import")
+                        if not ok_q:
+                            st.error(f"⚠️ {uf.name}: {q_msg}")
+                        elif not gemini_api_key:
                             st.error(f"⚠️ {uf.name}: Gemini API Key required for AI parsing. Configure it in **Settings → Integrations**.")
                         else:
+                            data_layer.log_event(current_user, "import_statement", page_name="transactions")
                             from statement_parser import parse_expense_statement_with_gemini
                             try:
                                 raw_json = parse_expense_statement_with_gemini(uf.getvalue(), uf.name, gemini_api_key, pdf_password)

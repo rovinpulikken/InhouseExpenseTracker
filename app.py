@@ -32,6 +32,7 @@ from database import (
     set_recovery_otp,
     verify_recovery_otp,
     clear_recovery_otp,
+    get_beta_user_count,
 )
 from email_utils import send_otp_email
 import data_layer
@@ -142,6 +143,22 @@ def _render_auth_screen() -> None:
             unsafe_allow_html=True,
         )
 
+        beta_cfg = data_layer.get_beta_config()
+        beta_used = get_beta_user_count()
+        beta_max = beta_cfg["max_users"]
+        beta_invite_req = beta_cfg["invite_code"]
+        seats_left = max(0, beta_max - beta_used)
+        seat_badge = (
+            f"🎟️ Private Beta · {seats_left} of {beta_max} seats open"
+            if seats_left > 0
+            else f"🔒 Private Beta Full ({beta_used}/{beta_max} users)"
+        )
+        st.markdown(
+            f'<div style="text-align:center; margin-bottom:10px;">'
+            f'<span class="fc-scope-badge">{seat_badge}</span></div>',
+            unsafe_allow_html=True,
+        )
+
         auth_tab1, auth_tab2, auth_tab3 = st.tabs([
             "🔑 Sign In",
             "🏠 Register Family",
@@ -158,6 +175,7 @@ def _render_auth_screen() -> None:
                     if user_record:
                         st.session_state["user"] = user_record
                         st.session_state["_active_family_id"] = user_record.get("family_id", 1)
+                        data_layer.log_event(user_record, "login", page_name="auth")
                         st.rerun()
                     else:
                         st.error("Invalid username or password.")
@@ -228,57 +246,91 @@ def _render_auth_screen() -> None:
 
         with auth_tab2:
             st.caption("Create a new isolated Family Household & become its Family Admin.")
-            with st.form("create_family_form"):
-                new_fam_name = st.text_input("Family / Household Name", placeholder="e.g. Pulikken Household", key="reg_fam_name")
-                fam_admin_user = st.text_input("Admin Username", placeholder="e.g. rovin_admin", key="reg_fam_user")
-                fam_admin_fullname = st.text_input("Your Full Name", placeholder="e.g. Rovin Pulikken", key="reg_fam_name_full")
-                fam_admin_pwd = st.text_input("Password", type="password", key="reg_fam_pwd")
-                fam_admin_email = st.text_input("Recovery Email", placeholder="e.g. you@example.com", key="reg_fam_email")
-                fam_admin_sq = st.selectbox(
-                    "Security Question",
-                    ["What was the name of your first pet?", "In what city were you born?", "What is your mother's maiden name?", "What high school did you attend?"],
-                    key="reg_fam_sq",
-                )
-                fam_admin_sa = st.text_input("Security Answer", type="password", key="reg_fam_sa")
-                if st.form_submit_button("🏠 Register Family", type="primary", use_container_width=True):
-                    if not fam_admin_email or not fam_admin_sa:
-                        st.error("Email and Security Answer are required for recovery.")
-                    else:
-                        ok, msg, u_rec = create_family(new_fam_name, fam_admin_user, fam_admin_pwd, fam_admin_fullname, fam_admin_email, fam_admin_sq, fam_admin_sa)
-                        if ok and u_rec:
-                            st.session_state["user"] = u_rec
-                            st.session_state["_active_family_id"] = u_rec.get("family_id", 1)
-                            data_layer.invalidate_data_cache()
-                            st.rerun()
+            if seats_left <= 0:
+                st.warning(f"🔒 The Free Closed Beta has reached its {beta_max}-user cap. Please contact the admin for a beta slot.")
+            else:
+                with st.form("create_family_form"):
+                    reg_invite = ""
+                    if beta_invite_req:
+                        reg_invite = st.text_input("Beta Invite Code", type="password", placeholder="Enter your beta invite code", key="reg_beta_code").strip()
+                    new_fam_name = st.text_input("Family / Household Name", placeholder="e.g. Pulikken Household", key="reg_fam_name")
+                    fam_admin_user = st.text_input("Admin Username", placeholder="e.g. rovin_admin", key="reg_fam_user")
+                    fam_admin_fullname = st.text_input("Your Full Name", placeholder="e.g. Rovin Pulikken", key="reg_fam_name_full")
+                    fam_admin_pwd = st.text_input("Password", type="password", key="reg_fam_pwd")
+                    fam_admin_email = st.text_input("Recovery Email", placeholder="e.g. you@example.com", key="reg_fam_email")
+                    fam_admin_sq = st.selectbox(
+                        "Security Question",
+                        ["What was the name of your first pet?", "In what city were you born?", "What is your mother's maiden name?", "What high school did you attend?"],
+                        key="reg_fam_sq",
+                    )
+                    fam_admin_sa = st.text_input("Security Answer", type="password", key="reg_fam_sa")
+                    if st.form_submit_button("🏠 Register Family", type="primary", use_container_width=True):
+                        if beta_invite_req and reg_invite != beta_invite_req:
+                            st.error("Invalid Beta Invite Code. Please request an invite from the FinCompass admin.")
+                        elif get_beta_user_count() >= beta_max:
+                            st.error(f"Private Beta is currently full ({beta_max}/{beta_max} users).")
+                        elif not fam_admin_email or not fam_admin_sa:
+                            st.error("Email and Security Answer are required for recovery.")
                         else:
-                            st.error(msg)
+                            ok, msg, u_rec = create_family(new_fam_name, fam_admin_user, fam_admin_pwd, fam_admin_fullname, fam_admin_email, fam_admin_sq, fam_admin_sa)
+                            if ok and u_rec:
+                                st.session_state["user"] = u_rec
+                                st.session_state["_active_family_id"] = u_rec.get("family_id", 1)
+                                data_layer.log_event(u_rec, "signup", page_name="auth")
+                                data_layer.invalidate_data_cache()
+                                st.rerun()
+                            else:
+                                st.error(msg)
 
         with auth_tab3:
             st.caption("Join an existing Family using your Family Admin's Join Code.")
-            with st.form("join_family_form"):
-                join_code = st.text_input("Family Join Code", placeholder="e.g. FAM-PULIKKEN-92A1", key="join_fam_code").strip()
-                join_user = st.text_input("Desired Username", placeholder="e.g. priya", key="join_user_name").strip()
-                join_full = st.text_input("Your Full Name", placeholder="e.g. Priya Pulikken", key="join_full_name")
-                join_pwd = st.text_input("Password", type="password", key="join_user_pwd")
-                join_email = st.text_input("Recovery Email", placeholder="e.g. priya@example.com", key="join_email")
-                join_sq = st.selectbox(
-                    "Security Question",
-                    ["What was the name of your first pet?", "In what city were you born?", "What is your mother's maiden name?", "What high school did you attend?"],
-                    key="join_sq",
-                )
-                join_sa = st.text_input("Security Answer", type="password", key="join_sa")
-                if st.form_submit_button("👨‍👩‍👧 Join Family", type="primary", use_container_width=True):
-                    if not join_email or not join_sa:
-                        st.error("Email and Security Answer are required for recovery.")
-                    else:
-                        ok, msg, u_rec = join_family_by_code(join_code, join_user, join_pwd, join_full, "Member", join_email, join_sq, join_sa)
-                        if ok and u_rec:
-                            st.session_state["user"] = u_rec
-                            st.session_state["_active_family_id"] = u_rec.get("family_id", 1)
-                            data_layer.invalidate_data_cache()
-                            st.rerun()
+            if seats_left <= 0:
+                st.warning(f"🔒 The Free Closed Beta has reached its {beta_max}-user cap. Please contact the admin for a beta slot.")
+            else:
+                with st.form("join_family_form"):
+                    join_invite = ""
+                    if beta_invite_req:
+                        join_invite = st.text_input("Beta Invite Code", type="password", placeholder="Enter your beta invite code", key="join_beta_code").strip()
+                    join_code = st.text_input("Family Join Code", placeholder="e.g. FAM-PULIKKEN-92A1", key="join_fam_code").strip()
+                    join_user = st.text_input("Desired Username", placeholder="e.g. priya", key="join_user_name").strip()
+                    join_full = st.text_input("Your Full Name", placeholder="e.g. Priya Pulikken", key="join_full_name")
+                    join_pwd = st.text_input("Password", type="password", key="join_user_pwd")
+                    join_email = st.text_input("Recovery Email", placeholder="e.g. priya@example.com", key="join_email")
+                    join_sq = st.selectbox(
+                        "Security Question",
+                        ["What was the name of your first pet?", "In what city were you born?", "What is your mother's maiden name?", "What high school did you attend?"],
+                        key="join_sq",
+                    )
+                    join_sa = st.text_input("Security Answer", type="password", key="join_sa")
+                    if st.form_submit_button("👨‍👩‍👧 Join Family", type="primary", use_container_width=True):
+                        if beta_invite_req and join_invite != beta_invite_req:
+                            st.error("Invalid Beta Invite Code. Please request an invite from the FinCompass admin.")
+                        elif get_beta_user_count() >= beta_max:
+                            st.error(f"Private Beta is currently full ({beta_max}/{beta_max} users).")
+                        elif not join_email or not join_sa:
+                            st.error("Email and Security Answer are required for recovery.")
                         else:
-                            st.error(msg)
+                            ok, msg, u_rec = join_family_by_code(join_code, join_user, join_pwd, join_full, "Member", join_email, join_sq, join_sa)
+                            if ok and u_rec:
+                                st.session_state["user"] = u_rec
+                                st.session_state["_active_family_id"] = u_rec.get("family_id", 1)
+                                data_layer.log_event(u_rec, "signup", page_name="auth")
+                                data_layer.invalidate_data_cache()
+                                st.rerun()
+                            else:
+                                st.error(msg)
+
+        st.markdown(
+            """
+            <div style="margin-top:16px; padding:10px 14px; background:rgba(15,23,42,0.7);
+                        border:1px solid #1e293b; border-radius:10px; font-size:0.76rem; color:#94a3b8; line-height:1.45;">
+                🛡️ <b>Private Beta Notice:</b> FinCompass is a personal finance tracking &amp; educational analytics tool —
+                not SEBI-registered investment advice. Sensitive credentials (PAN, IMAP, PDF passwords) are encrypted at rest,
+                and you can permanently erase your account &amp; data anytime under <b>Settings → Data</b>.
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
 
 # ----------------------------------------------------
@@ -493,11 +545,17 @@ else:
         position="sidebar",
     )
 
-    # Subtle sidebar footer (Navigation Guide + Cloud sync status + Sign Out)
+    # Subtle sidebar footer (Guide + Beta Feedback + Cloud sync status + Sign Out)
     st.sidebar.markdown("---")
-    if st.sidebar.button("❓ Navigation Guide", use_container_width=True, key="sb_nav_guide"):
-        st.session_state["_open_nav_guide"] = True
-        st.rerun()
+    sf1, sf2 = st.sidebar.columns(2)
+    with sf1:
+        if st.button("❓ Guide", use_container_width=True, key="sb_nav_guide", help="Open Navigation Guide"):
+            st.session_state["_open_nav_guide"] = True
+            st.rerun()
+    with sf2:
+        if st.button("💬 Feedback", use_container_width=True, key="sb_beta_fb", help="Send Beta Feedback"):
+            st.session_state["_open_beta_feedback"] = True
+            st.rerun()
 
     db_t = get_db_type()
     is_cloud = ("Turso" in db_t and "fallback" not in db_t.lower())
@@ -512,9 +570,17 @@ else:
         st.session_state.clear()
         st.rerun()
 
-    # Open at most ONE onboarding/help dialog per rerun (never traps on X-close)
+    active_page_name = getattr(pg, "url_path", "") or getattr(pg, "title", "") or "home"
+    if st.session_state.get("_last_logged_page") != active_page_name:
+        st.session_state["_last_logged_page"] = active_page_name
+        data_layer.log_event(current_user, f"view:{active_page_name}", page_name=active_page_name)
+
+    # Open at most ONE onboarding/help/feedback dialog per rerun (never traps on X-close)
     if not dialog_opened:
-        if st.session_state.pop("_open_nav_guide", False):
+        if st.session_state.pop("_open_beta_feedback", False):
+            onboarding.open_beta_feedback_dialog(current_user, active_family_id, active_page=active_page_name)
+            dialog_opened = True
+        elif st.session_state.pop("_open_nav_guide", False):
             onboarding.open_navigation_guide_dialog(current_user, active_family_id)
             dialog_opened = True
         elif st.session_state.pop("_tour_keep_open", False):
