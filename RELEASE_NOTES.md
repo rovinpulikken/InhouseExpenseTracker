@@ -1,5 +1,9 @@
 # Release Notes
 
+## v1.22.1 (2026-11-28)
+### Changed — Increased Default Closed-Beta Seat Cap to 200
+- Updated the default `BETA_MAX_USERS` capacity in `data_layer.get_beta_config()` from `20` to `200` seats (still overridable via `BETA_MAX_USERS` in environment or Streamlit Secrets) and updated unit test assertions in `test_app.py`.
+
 ## v1.22.0 (2026-11-28)
 ### Added — 20-User Closed-Beta Readiness Bundle (Encryption, Invite Cap, AI Quota, Feedback, Telemetry & Self-Delete)
 - **Fernet Encryption at Rest (`crypto_utils.py`, `database.py`):**

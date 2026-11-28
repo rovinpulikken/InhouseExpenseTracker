@@ -44,9 +44,9 @@ def _read_config_val(name: str, default: str = "") -> str:
 def get_beta_config() -> Dict[str, Any]:
     """Return closed-beta runtime configuration from env or Streamlit Secrets."""
     try:
-        max_users = int(_read_config_val("BETA_MAX_USERS", "20"))
+        max_users = int(_read_config_val("BETA_MAX_USERS", "200"))
     except ValueError:
-        max_users = 20
+        max_users = 200
     try:
         daily_ai_limit = int(_read_config_val("BETA_DAILY_AI_LIMIT", "20"))
     except ValueError:

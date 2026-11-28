@@ -1729,7 +1729,7 @@ def test_closed_beta_readiness():
     # 3. Beta user seat counter (excludes built-in 'admin')
     assert get_beta_user_count() >= 1
     cfg = data_layer.get_beta_config()
-    assert cfg["max_users"] == 20 and cfg["daily_ai_limit"] == 20
+    assert cfg["max_users"] == 200 and cfg["daily_ai_limit"] == 20
 
     # 4. Daily platform AI quota enforcement
     assert get_daily_ai_usage("beta_alice") == 0
