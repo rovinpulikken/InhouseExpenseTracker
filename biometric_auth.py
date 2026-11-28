@@ -126,10 +126,17 @@ def get_oidc_identity() -> Optional[Dict[str, str]]:
 
 def trigger_biometric_login(provider_key: Optional[str] = None) -> None:
     """Invoke Streamlit's top-level OIDC redirect for Passkey / Biometric login."""
-    if provider_key:
-        st.login(provider_key)
-    else:
-        st.login()
+    try:
+        if provider_key:
+            st.login(provider_key)
+        else:
+            st.login()
+    except Exception as exc:
+        st.error(
+            f"Biometric / Passkey login could not start ({type(exc).__name__}): {exc}. "
+            "Check Streamlit Secrets `[auth]` (`redirect_uri`, `cookie_secret`, `server_metadata_url`) "
+            "and ensure the app was rebooted after installing `Authlib`."
+        )
 
 
 def safe_oidc_logout() -> None:

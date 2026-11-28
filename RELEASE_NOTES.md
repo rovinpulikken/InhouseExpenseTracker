@@ -1,5 +1,10 @@
 # Release Notes
 
+## v1.23.2 (2026-11-28)
+### Fixed — Authlib Version Compatibility Pin & Biometric Login Error Diagnostics
+- **Pinned `Authlib>=1.3.2,<=1.6.5` (`requirements.txt`):** Prevents Streamlit Cloud from installing `Authlib 1.6.6+`, which introduced a known `NoneType` session-state incompatibility with Streamlit's `st.login()` OIDC callback handler.
+- **Clear Diagnostic Error Surfacing (`biometric_auth.py`):** Wrapped `st.login()` inside `trigger_biometric_login()` so any Streamlit/OIDC configuration exception surfaces an actionable, non-redacted message on screen instead of a generic redacted banner.
+
 ## v1.23.1 (2026-11-28)
 ### Fixed — Browser "Save Password" & Biometric Autofill on Sign-In / Sign-Up Forms
 - **Root Cause:** Streamlit's `st.text_input(..., type="password")` defaults to `autocomplete="new-password"` and text inputs default to `autocomplete=""`, preventing Safari iCloud Keychain, Chrome Password Manager, and Android Autofill from offering **Save Password** and Face ID / Touch ID / Fingerprint autofill on the Sign In screen.
