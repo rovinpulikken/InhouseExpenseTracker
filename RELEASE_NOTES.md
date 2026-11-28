@@ -1,5 +1,10 @@
 # Release Notes
 
+## v1.23.3 (2026-11-28)
+### Fixed — `ModuleNotFoundError: No module named 'httpx'` on Streamlit Cloud Biometric Login
+- **Root Cause:** Streamlit Cloud's `streamlit==1.67.0` Starlette OIDC backend (`starlette_auth_routes.py`) loads `authlib.integrations.starlette_client`, which requires `httpx` (not installed automatically by `Authlib` alone).
+- **Fix (`requirements.txt`):** Switched to `streamlit[auth]>=1.42.0` and explicitly added `httpx>=0.27.0` alongside `Authlib>=1.3.2`.
+
 ## v1.23.2 (2026-11-28)
 ### Fixed — Authlib Version Compatibility Pin & Biometric Login Error Diagnostics
 - **Pinned `Authlib>=1.3.2,<=1.6.5` (`requirements.txt`):** Prevents Streamlit Cloud from installing `Authlib 1.6.6+`, which introduced a known `NoneType` session-state incompatibility with Streamlit's `st.login()` OIDC callback handler.
