@@ -244,6 +244,77 @@ def _render_integrations(current_user) -> None:
             else:
                 st.caption("Gmail IMAP is active! Open **Transactions → Import** or **Portfolio → Add / Import** to scan your inbox.")
 
+    # Automated Live Price Sync & Alert Email Frequency (User-Controlled)
+    st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
+    with st.container(border=True):
+        import live_market_tracker as lmt
+        import email_utils
+
+        st.markdown("##### ⏱️ Automated Live Price Sync & Alert Emails")
+        st.caption(
+            "Choose how often FinCompass automatically refreshes your **Stocks (NSE/BSE)** and **Mutual Fund NAVs (AMFI)** "
+            "in the background, and how often Stop-Loss / Target Hit alerts should be emailed."
+        )
+        prefs = (
+            database.get_user_price_sync_prefs(current_user["username"])
+            if hasattr(database, "get_user_price_sync_prefs")
+            else {"stock_sync_freq": "hourly", "mf_sync_freq": "nightly", "alert_email_freq": "off"}
+        )
+
+        stock_keys = list(lmt.STOCK_SYNC_FREQ_OPTIONS.keys())
+        mf_keys = list(lmt.MF_SYNC_FREQ_OPTIONS.keys())
+        alert_keys = list(lmt.ALERT_EMAIL_FREQ_OPTIONS.keys())
+
+        cur_sf = prefs.get("stock_sync_freq", "hourly")
+        cur_mf = prefs.get("mf_sync_freq", "nightly")
+        cur_af = prefs.get("alert_email_freq", "off")
+
+        with st.form("set_price_sync_prefs_form"):
+            sp1, sp2 = st.columns(2)
+            with sp1:
+                sel_sf = st.selectbox(
+                    "📊 Stocks Auto-Sync Frequency",
+                    options=stock_keys,
+                    index=stock_keys.index(cur_sf) if cur_sf in stock_keys else 1,
+                    format_func=lambda k: lmt.STOCK_SYNC_FREQ_OPTIONS[k],
+                    key="set_stock_sync_freq",
+                )
+            with sp2:
+                sel_mf = st.selectbox(
+                    "📈 Mutual Funds Auto-Sync Frequency",
+                    options=mf_keys,
+                    index=mf_keys.index(cur_mf) if cur_mf in mf_keys else 0,
+                    format_func=lambda k: lmt.MF_SYNC_FREQ_OPTIONS[k],
+                    key="set_mf_sync_freq",
+                )
+
+            sel_af = st.selectbox(
+                "🔔 Stop-Loss / Target Alert Email Frequency",
+                options=alert_keys,
+                index=alert_keys.index(cur_af) if cur_af in alert_keys else 0,
+                format_func=lambda k: lmt.ALERT_EMAIL_FREQ_OPTIONS[k],
+                key="set_alert_email_freq",
+                help="In-app Portfolio alert banners are always active whenever a holding crosses your Stop-Loss or Target %.",
+            )
+
+            if sel_af != "off" and not (current_user.get("email") or "").strip():
+                st.warning("Add your Recovery Email in **Settings → Security** or **Profile** so alert emails have a destination.")
+            elif sel_af != "off" and not email_utils.is_smtp_configured():
+                st.caption("ℹ️ Note: In-app alerts work immediately; alert emails require SMTP secrets configured on the server / GitHub Actions.")
+
+            if st.form_submit_button("💾 Save Sync & Alert Schedule", type="primary", use_container_width=True):
+                if hasattr(database, "update_user_price_sync_prefs") and database.update_user_price_sync_prefs(
+                    current_user["username"], sel_sf, sel_mf, sel_af
+                ):
+                    st.toast("✅ Live price sync & alert schedule saved!")
+                    st.rerun()
+                else:
+                    st.error("Failed to save sync schedule.")
+
+        last_s = prefs.get("last_stock_sync_at") or "Not yet synced"
+        last_m = prefs.get("last_mf_sync_at") or "Not yet synced"
+        st.caption(f"Last Stock Sync: **{last_s}** · Last MF NAV Sync: **{last_m}**")
+
 
 def _render_security(current_user) -> None:
     c1, c2 = st.columns(2)

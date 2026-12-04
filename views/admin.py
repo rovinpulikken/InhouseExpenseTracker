@@ -31,7 +31,7 @@ def render() -> None:
         help_key="admin",
     )
 
-    sub_opts = ["👥 Users & Roles", "📊 Beta Insights", "🗄️ Raw DB Log"]
+    sub_opts = ["👥 Users & Roles", "📊 Beta Insights", "⏱️ Sync Monitor", "🗄️ Raw DB Log"]
     default_sub = ui.consume_target_sub("admin", sub_opts, sub_opts[0])
     active_sub = ui.segmented_pills("Admin Section", sub_opts, key="adm_sub_nav", default=default_sub)
     st.markdown("<div style='height:8px;'></div>", unsafe_allow_html=True)
@@ -40,6 +40,8 @@ def render() -> None:
         _render_users(current_user, user_family_id)
     elif active_sub == "📊 Beta Insights":
         _render_beta_insights()
+    elif active_sub == "⏱️ Sync Monitor":
+        _render_sync_monitor()
     else:
         _render_raw_db_log(current_user, user_family_id, is_super_admin)
 
@@ -201,5 +203,46 @@ def _render_beta_insights() -> None:
             )
         else:
             st.caption("No beta feedback submissions yet.")
+
+
+def _render_sync_monitor() -> None:
+    import database
+
+    st.markdown("##### ⏱️ Live Market Price Sync Monitor (Cron & Manual)")
+    runs_df = database.get_recent_price_sync_runs(limit=25) if hasattr(database, "get_recent_price_sync_runs") else pd.DataFrame()
+
+    if runs_df.empty:
+        st.info("No live price sync runs recorded yet. Click **🔄 Sync Live Prices** in Portfolio or enable the GitHub Actions cron workflow.")
+    else:
+        last_row = runs_df.iloc[0]
+        last_status = str(last_row.get("status", "unknown")).upper()
+        tot_upd = int(runs_df["updated_count"].sum())
+        tot_alerts = int(runs_df["alerts_sent"].sum()) if "alerts_sent" in runs_df.columns else 0
+        avg_ms = int(runs_df["duration_ms"].mean()) if "duration_ms" in runs_df.columns else 0
+
+        ui.render_kpi_grid(
+            [
+                {"label": "Last Run Status", "value": last_status, "sub": str(last_row.get("run_type", "")), "color": "#34d399" if last_status == "SUCCESS" else "#fbbf24"},
+                {"label": "Runs Logged", "value": str(len(runs_df)), "sub": f"Avg {avg_ms} ms / run", "color": "#38bdf8"},
+                {"label": "Prices Updated", "value": str(tot_upd), "sub": "Across last 25 runs", "color": "#c084fc"},
+                {"label": "Alert Emails Sent", "value": str(tot_alerts), "sub": "Stop-Loss / Target hits", "color": "#fbbf24"},
+            ],
+            cols=4,
+        )
+        st.dataframe(runs_df, use_container_width=True, hide_index=True)
+
+    with st.expander("🛠️ GitHub Actions Cron Setup Checklist ($0/month)", expanded=False):
+        st.markdown(
+            """
+            The scheduled workflow lives at `.github/workflows/sync_live_prices.yml` and runs:
+            - **Stocks (NSE/BSE):** Every 30 mins, Mon–Fri `09:30–16:00 IST` (respects each user's chosen cadence)
+            - **Mutual Funds (AMFI):** Twice nightly, Mon–Fri `21:30 & 23:30 IST`
+
+            Add these **Repository Secrets** under **GitHub → Settings → Secrets and variables → Actions**:
+            - `TURSO_DATABASE_URL` *(required)*
+            - `TURSO_AUTH_TOKEN` *(required)*
+            - `SMTP_SERVER`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` *(optional — enables scheduled alert emails)*
+            """
+        )
 
 

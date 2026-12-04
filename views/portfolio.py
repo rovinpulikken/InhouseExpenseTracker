@@ -178,7 +178,40 @@ else:
             _add_holdings_body(current_user, user_family_id)
 
 
+def _build_freshness_badge(inv_df: pd.DataFrame) -> tuple:
+    """Return (badge_text, unmatched_count) for the Portfolio header."""
+    if inv_df is None or inv_df.empty:
+        return ("No holdings", 0)
+    unmatched_cnt = 0
+    if "price_sync_status" in inv_df.columns:
+        unmatched_cnt = int(inv_df["price_sync_status"].isin(["Needs Ticker", "Review"]).sum())
+
+    latest_ts = None
+    if "last_updated_at" in inv_df.columns:
+        parsed_ts = pd.to_datetime(inv_df["last_updated_at"], errors="coerce").dropna()
+        if not parsed_ts.empty:
+            latest_ts = parsed_ts.max().to_pydatetime().replace(tzinfo=None)
+
+    mkt_open = live_market_tracker.is_indian_market_open()
+    if unmatched_cnt > 0:
+        return (f"🟠 {unmatched_cnt} need ticker", unmatched_cnt)
+    if latest_ts is not None:
+        mins_ago = max(0, int((datetime.datetime.utcnow() - latest_ts).total_seconds() // 60))
+        if mins_ago < 60:
+            age_txt = f"{mins_ago}m ago" if mins_ago > 0 else "just now"
+        elif mins_ago < 24 * 60:
+            age_txt = f"{mins_ago // 60}h ago"
+        else:
+            age_txt = f"{mins_ago // (24 * 60)}d ago"
+        prefix = "🟢 Live" if mkt_open else "🌙 Closed"
+        return (f"{prefix} · Synced {age_txt}", 0)
+    return ("🟢 Market Open" if mkt_open else "🌙 Market Closed", 0)
+
+
 def render() -> None:
+    import time as _time
+    import database as _db
+
     current_user, user_family_id, _ = ui.get_active_user()
     ui.render_mobile_quick_bar("portfolio")
 
@@ -187,52 +220,113 @@ def render() -> None:
     )
     view_mode = scope["view"]
 
+    inv_df = data_layer.get_user_investments_df(
+        username=current_user["username"] if view_mode != "Family" else None,
+        family_id=user_family_id,
+    )
+    fresh_badge, unmatched_cnt = _build_freshness_badge(inv_df)
+
     ui.render_page_header(
         "📈",
         "Investment Portfolio",
         subtitle="Track holdings, monitor allocation drift, get algorithmic & AI advice, and plan SIPs.",
         accent="#10b981",
-        badge=f"{view_mode} View",
+        badge=f"{view_mode} · {fresh_badge}",
         help_key="portfolio",
     )
 
-    inv_df = data_layer.get_user_investments_df(
-        username=current_user["username"] if view_mode != "Family" else None,
-        family_id=user_family_id,
-    )
     tot_invested = float(inv_df["investment_amount"].sum()) if not inv_df.empty and "investment_amount" in inv_df.columns else 0.0
     tot_portfolio = float(inv_df["current_value"].sum()) if not inv_df.empty and "current_value" in inv_df.columns else 0.0
     tot_gain = tot_portfolio - tot_invested
     tot_ret_pct = (tot_gain / tot_invested * 100.0) if tot_invested > 0 else 0.0
     gain_color = "#34d399" if tot_gain >= 0 else "#f87171"
 
+    day_chg_val = float(inv_df["day_change_val"].sum()) if not inv_df.empty and "day_change_val" in inv_df.columns else 0.0
+    prev_tot = tot_portfolio - day_chg_val
+    day_chg_pct = (day_chg_val / prev_tot * 100.0) if prev_tot > 0 and day_chg_val != 0 else 0.0
+    has_live_1d = not inv_df.empty and "last_live_price" in inv_df.columns and (inv_df["last_live_price"] > 0).any()
+    live_tracked_cnt = int((inv_df["price_source"].isin(["AMFI", "NSE", "BSE", "Yahoo"])).sum()) if not inv_df.empty and "price_source" in inv_df.columns else 0
+    day_color = "#34d399" if day_chg_val >= 0 else "#f87171"
+
     ui.render_kpi_grid(
         [
             {"label": "Portfolio Value", "value": format_inr_short(tot_portfolio), "sub": format_inr(tot_portfolio), "color": "#38bdf8", "accent": "#38bdf8"},
+            {
+                "label": "Today's Change (1D)",
+                "value": (f"{'+' if day_chg_val >= 0 else ''}{format_inr_short(day_chg_val)}" if has_live_1d else "—"),
+                "sub": (f"{day_chg_pct:+.2f}% today · {live_tracked_cnt} live" if has_live_1d else "Click Sync Live Prices"),
+                "color": day_color if has_live_1d else "#94a3b8",
+                "accent": day_color if has_live_1d else "#64748b",
+            },
+            {"label": "Unrealised P&L", "value": f"{'+' if tot_gain > 0 else ''}{format_inr_short(tot_gain)}", "sub": f"{tot_ret_pct:+.2f}% total return", "color": gain_color, "accent": gain_color},
             {"label": "Total Invested", "value": format_inr_short(tot_invested), "sub": f"{len(inv_df)} holding(s)", "color": "#f8fafc"},
-            {"label": "Unrealised P&L", "value": f"{'+' if tot_gain > 0 else ''}{format_inr_short(tot_gain)}", "sub": f"{tot_ret_pct:+.2f}% return", "color": gain_color, "accent": gain_color},
-            {"label": "Asset Classes", "value": str(inv_df["investment_type"].nunique() if not inv_df.empty and "investment_type" in inv_df.columns else 0), "sub": "Diversification", "color": "#c084fc"},
         ],
         cols=4,
     )
 
-    # Action bar
-    ac1, ac2, ac3 = st.columns(3)
+    # In-App Stop-Loss / Target Alert Banner (dismissible for current session)
+    active_alerts = live_market_tracker.evaluate_portfolio_alerts(inv_df) if not inv_df.empty else []
+    if active_alerts and not st.session_state.get("_dismiss_port_alerts", False):
+        alert_chips = []
+        for a in active_alerts[:4]:
+            icon = "🔴 Stop Loss" if a["alert_type"] == "stop_loss" else "🎯 Target Hit"
+            alert_chips.append(f"**{icon}:** {a['holding_name']} ({a['returns_pct']:+.1f}% vs {a['threshold_pct']:+.1f}%)")
+        more_txt = f" (+{len(active_alerts) - 4} more)" if len(active_alerts) > 4 else ""
+        ab1, ab2 = st.columns([5.2, 0.8], vertical_alignment="center")
+        with ab1:
+            st.warning(" · ".join(alert_chips) + more_txt)
+        with ab2:
+            if st.button("✕ Dismiss", key="port_dismiss_alerts", use_container_width=True):
+                st.session_state["_dismiss_port_alerts"] = True
+                st.rerun()
+
+    # Action bar (with 60s cooldown on manual Sync Now)
+    last_manual_sync = float(st.session_state.get("_last_manual_price_sync_ts", 0.0))
+    cooldown_left = max(0, int(60 - (_time.time() - last_manual_sync)))
+    ac1, ac2, ac3, ac4 = st.columns([1.4, 1.4, 1.3, 1.1])
     with ac1:
         if st.button("➕ Add / Import Holdings", type="primary", use_container_width=True, key="port_btn_add"):
             _open_add_holdings_dialog(current_user, user_family_id)
     with ac2:
-        if st.button("🔄 Sync Live Prices", use_container_width=True, disabled=inv_df.empty, key="port_btn_sync"):
-            with st.spinner("Fetching latest NAVs & prices..."):
-                updated_df = live_market_tracker.update_portfolio_live_prices(inv_df.copy())
-                data_layer.update_investments_df(updated_df)
+        sync_lbl = f"🔄 Sync Live Prices ({cooldown_left}s)" if cooldown_left > 0 else "🔄 Sync Live Prices"
+        if st.button(sync_lbl, use_container_width=True, disabled=(inv_df.empty or cooldown_left > 0), key="port_btn_sync"):
+            t_start = _time.perf_counter()
+            with st.spinner("Fetching official AMFI NAVs & live NSE/BSE prices..."):
+                updated_df, sync_summary = live_market_tracker.sync_holdings_live_prices(inv_df.copy(), mode="all")
+                if sync_summary["updates"] and hasattr(_db, "apply_live_price_updates"):
+                    _db.apply_live_price_updates(sync_summary["updates"])
+                else:
+                    data_layer.update_investments_df(updated_df)
                 record_portfolio_snapshot(user_family_id or 1, float(updated_df["current_value"].sum()))
+                if hasattr(_db, "mark_user_price_synced"):
+                    _db.mark_user_price_synced(current_user["username"], "all")
+                if hasattr(_db, "record_price_sync_run"):
+                    _db.record_price_sync_run(
+                        run_type="manual",
+                        status="success" if sync_summary["failed"] == 0 else "partial",
+                        total_holdings=sync_summary["total"],
+                        updated_count=sync_summary["updated"],
+                        unmatched_count=sync_summary["unmatched"],
+                        failed_count=sync_summary["failed"],
+                        duration_ms=int((_time.perf_counter() - t_start) * 1000),
+                        notes=f"Manual sync by {current_user['username']}",
+                    )
                 data_layer.invalidate_data_cache()
-            st.toast("✅ Live prices synced!")
+                st.session_state["_last_manual_price_sync_ts"] = _time.time()
+                st.session_state["_dismiss_port_alerts"] = False
+            msg_parts = [f"updated {sync_summary['updated']}"]
+            if sync_summary["unmatched"]:
+                msg_parts.append(f"{sync_summary['unmatched']} need ticker")
+            if sync_summary["manual"]:
+                msg_parts.append(f"{sync_summary['manual']} manual")
+            st.toast(f"✅ Live prices synced ({', '.join(msg_parts)})!")
             st.rerun()
     with ac3:
         if st.button("📑 Portfolio Statement", use_container_width=True, key="port_btn_stmt"):
             ui.navigate_to("reports", sub_tab="📄 Statements")
+    with ac4:
+        if st.button("⏱️ Auto-Sync", use_container_width=True, key="port_btn_sync_cfg", help="Configure automatic live price & alert email schedule"):
+            ui.navigate_to("settings", sub_tab="🔌 Integrations")
 
     # Compact historical deltas strip
     if not inv_df.empty:
@@ -282,8 +376,23 @@ def _render_grouped_summary(holdings_df: pd.DataFrame) -> None:
             return "Buy ❇️"
         return "Hold ⏳"
 
+    def _fmt_price_status(row):
+        src = str(row.get("price_source") or "").strip()
+        st_s = str(row.get("price_sync_status") or "").strip()
+        as_of = str(row.get("price_as_of") or "").strip()
+        if st_s == "Needs Ticker":
+            return "🟠 Fix Ticker"
+        if st_s == "Review":
+            return "🟡 Review"
+        if src == "AMFI":
+            return f"🔵 AMFI ({as_of[5:]})" if len(as_of) >= 10 else "🔵 AMFI"
+        if src in ("NSE", "BSE", "Yahoo"):
+            return f"🟢 {src}"
+        return "⚪ Manual"
+
     df = holdings_df.copy()
     df["Recommendation"] = df.apply(_get_rec, axis=1) if "returns_pct" in df.columns else "Hold ⏳"
+    df["PriceStatus"] = df.apply(_fmt_price_status, axis=1)
 
     mf_mask = df["investment_type"].astype(str).str.lower().str.contains("mutual fund|mf", na=False)
     eq_mask = df["investment_type"].astype(str).str.lower().str.contains("equity|stock", na=False) & ~mf_mask
@@ -292,11 +401,15 @@ def _render_grouped_summary(holdings_df: pd.DataFrame) -> None:
     col_cfg = {
         "description": st.column_config.TextColumn("Name / Ticker"),
         "resolved_name": st.column_config.TextColumn("AMFI Name"),
+        "ticker_symbol": st.column_config.TextColumn("Symbol"),
         "platform": st.column_config.TextColumn("Platform"),
+        "last_live_price": st.column_config.NumberColumn("Live Price (₹)", format="₹ %.2f"),
+        "day_change_pct": st.column_config.NumberColumn("1D %", format="%.2f%%"),
         "investment_amount": st.column_config.NumberColumn("Invested (₹)", format="₹ %.0f"),
         "current_value": st.column_config.NumberColumn("Current (₹)", format="₹ %.0f"),
         "unrealized_gain": st.column_config.NumberColumn("P&L (₹)", format="₹ %.0f"),
         "returns_pct": st.column_config.NumberColumn("Return", format="%.1f%%"),
+        "PriceStatus": st.column_config.TextColumn("Feed"),
         "Recommendation": st.column_config.TextColumn("Signal"),
     }
 
@@ -307,8 +420,56 @@ def _render_grouped_summary(holdings_df: pd.DataFrame) -> None:
         t_inv = float(sub_df["investment_amount"].sum())
         t_ret = ((t_val - t_inv) / t_inv * 100.0) if t_inv > 0 else 0.0
         with st.expander(f"{title} ({len(sub_df)}) · {format_inr_short(t_val)} ({t_ret:+.1f}%)", expanded=True):
-            cols = [c for c in ["description", "resolved_name", "platform", "investment_amount", "current_value", "unrealized_gain", "returns_pct", "Recommendation"] if c in sub_df.columns]
+            if "Other" in title:
+                desired = ["description", "platform", "investment_amount", "current_value", "unrealized_gain", "returns_pct", "PriceStatus", "Recommendation"]
+            else:
+                desired = ["description", "ticker_symbol", "last_live_price", "day_change_pct", "investment_amount", "current_value", "returns_pct", "PriceStatus", "Recommendation"]
+            cols = [c for c in desired if c in sub_df.columns]
             st.dataframe(sub_df[cols], use_container_width=True, hide_index=True, column_config=col_cfg)
+
+    # 1-Tap Fix Unmatched Tickers Helper (only shown when needed)
+    if "price_sync_status" in df.columns:
+        unmatched_df = df[df["price_sync_status"].isin(["Needs Ticker", "Review"])]
+        if not unmatched_df.empty:
+            import database as _db
+            with st.expander(f"🟠 Fix Unmatched Holdings ({len(unmatched_df)}) — Set NSE Symbol or AMFI Code Once", expanded=False):
+                st.caption("Save the NSE/BSE ticker (e.g. `HDFCBANK.NS`) or 6-digit AMFI scheme code (e.g. `122639`) once so future auto-syncs update these automatically.")
+                for _, ur in unmatched_df.head(10).iterrows():
+                    uid = int(ur["id"])
+                    uname = str(ur.get("resolved_name") or ur.get("description") or ur.get("platform") or f"Holding #{uid}")
+                    is_mf_row = live_market_tracker.classify_holding_asset(ur.to_dict()) == "mf"
+                    fc1, fc2, fc3 = st.columns([2.2, 1.8, 1.2], vertical_alignment="bottom")
+                    with fc1:
+                        st.markdown(f"**{uname}** · `{ur.get('investment_type', '')}`")
+                    with fc2:
+                        placeholder = "e.g. 122639 (AMFI code)" if is_mf_row else "e.g. HDFCBANK.NS"
+                        new_tkr = st.text_input(
+                            "Symbol / AMFI Code",
+                            value=str(ur.get("ticker_symbol") or ""),
+                            placeholder=placeholder,
+                            key=f"fix_tkr_in_{uid}",
+                            label_visibility="collapsed",
+                        ).strip()
+                    with fc3:
+                        if st.button("🔍 Test & Save", key=f"fix_tkr_btn_{uid}", use_container_width=True):
+                            if not new_tkr:
+                                st.warning("Enter a symbol or code first.")
+                            elif is_mf_row:
+                                if hasattr(_db, "save_holding_ticker"):
+                                    _db.save_holding_ticker(uid, new_tkr)
+                                    data_layer.invalidate_data_cache()
+                                    st.toast(f"✅ Saved AMFI code `{new_tkr}` for {uname}")
+                                    st.rerun()
+                            else:
+                                q = live_market_tracker.test_single_stock_ticker(new_tkr)
+                                if q:
+                                    if hasattr(_db, "save_holding_ticker"):
+                                        _db.save_holding_ticker(uid, q["ticker"])
+                                        data_layer.invalidate_data_cache()
+                                        st.toast(f"✅ Verified {q['ticker']} @ ₹{q['price']:,.2f} & saved!")
+                                        st.rerun()
+                                else:
+                                    st.error(f"Could not find quote for `{new_tkr}`. Try adding `.NS` or `.BO`.")
 
 
 def _render_holdings(inv_df: pd.DataFrame, current_user, user_family_id, view_mode: str) -> None:
@@ -333,12 +494,13 @@ def _render_holdings(inv_df: pd.DataFrame, current_user, user_family_id, view_mo
         filt = inv_df[inv_df["investment_type"].isin(sel_types)] if sel_types else inv_df.head(0)
         if "resolved_name" not in filt.columns:
             filt["resolved_name"] = ""
-        dcols = [c for c in ["id", "description", "resolved_name", "platform", "investment_type", "investment_amount", "year_invested", "current_value", "units", "avg_buy_price", "market_cap", "sector_segment", "stop_loss_pct", "target_profit_pct", "unrealized_gain", "returns_pct"] if c in filt.columns]
+        dcols = [c for c in ["id", "description", "ticker_symbol", "resolved_name", "platform", "investment_type", "investment_amount", "year_invested", "current_value", "units", "avg_buy_price", "market_cap", "sector_segment", "stop_loss_pct", "target_profit_pct", "unrealized_gain", "returns_pct"] if c in filt.columns]
         edited = st.data_editor(
             filt[dcols],
             column_config={
                 "id": st.column_config.NumberColumn("ID", disabled=True),
                 "description": st.column_config.TextColumn("Stock / Name"),
+                "ticker_symbol": st.column_config.TextColumn("Ticker / AMFI Code"),
                 "resolved_name": st.column_config.TextColumn("AMFI Name", disabled=True),
                 "platform": st.column_config.TextColumn("Platform"),
                 "investment_type": st.column_config.TextColumn("Type"),

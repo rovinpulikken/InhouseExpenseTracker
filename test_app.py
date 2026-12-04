@@ -1969,6 +1969,170 @@ def test_indian_dmy_date_parsing_and_transactions():
     print("✅ Indian DD/MM/YYYY date parsing & transaction round-trip test passed.")
 
 
+def test_live_price_cron_sync_and_alerts():
+    import datetime as _dt
+    import live_market_tracker as lmt
+    from scripts.sync_prices_job import run_scheduled_price_sync
+    from database import (
+        batch_insert_investments,
+        create_user,
+        get_recent_price_sync_runs,
+        get_user_investments_df,
+        get_user_price_sync_prefs,
+        save_holding_ticker,
+        update_user_price_sync_prefs,
+        update_user_profile,
+        was_price_alert_sent_today,
+    )
+
+    init_db()
+
+    # 1. Pure AMFI NAVAll.txt parsing (verifies splitlines fix + ISIN/code/date extraction)
+    sample_amfi = (
+        "Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Net Asset Value;Date\n"
+        "Open Ended Schemes(Equity Scheme - Flexi Cap Fund)\n"
+        "122639;INF879O01027;-;Parag Parikh Flexi Cap Fund - Direct Plan - Growth;88.50;04-Dec-2026\n"
+        "120503;INF846K01DP8;-;Axis ELSS Tax Saver Fund - Direct Plan - Growth;104.20;04-Dec-2026\n"
+    )
+    catalog = lmt.parse_amfi_nav_text(sample_amfi)
+    assert "INF879O01027" in catalog["by_isin"]
+    assert catalog["by_isin"]["INF879O01027"]["nav"] == 88.50
+    assert catalog["by_isin"]["INF879O01027"]["as_of"] == "2026-12-04"
+
+    # 2. Per-user sync frequency & alert frequency scheduling logic
+    now_utc = _dt.datetime(2026, 12, 4, 10, 30, 0)  # Friday 16:00 IST
+    assert lmt.is_user_sync_due("off", None, now_utc=now_utc, asset_kind="stocks") is False
+    assert lmt.is_user_sync_due("30m", now_utc - _dt.timedelta(minutes=10), now_utc=now_utc, asset_kind="stocks") is False
+    assert lmt.is_user_sync_due("30m", now_utc - _dt.timedelta(minutes=30), now_utc=now_utc, asset_kind="stocks") is True
+    assert lmt.is_user_sync_due("hourly", now_utc - _dt.timedelta(minutes=40), now_utc=now_utc, asset_kind="stocks") is False
+    assert lmt.is_user_sync_due("hourly", now_utc - _dt.timedelta(minutes=60), now_utc=now_utc, asset_kind="stocks") is True
+    assert lmt.is_user_sync_due("nightly", now_utc - _dt.timedelta(hours=12), now_utc=now_utc, asset_kind="mf") is True
+    assert lmt.is_alert_email_due("off", None, now_utc=now_utc, alerts_count=2) is False
+    assert lmt.is_alert_email_due("immediate", None, now_utc=now_utc, alerts_count=1) is True
+    assert lmt.is_alert_email_due("daily", None, now_utc=now_utc, alerts_count=1) is True
+    assert lmt.is_alert_email_due("weekly", None, now_utc=now_utc, alerts_count=1) is True  # Friday 16:00 IST
+
+    # 3. User preference persistence + headless cron run with mocked AMFI, yfinance, and SMTP
+    create_user("cron_investor", "pass1234", "Cron Investor", role="Member", family_id=1)
+    assert update_user_profile("cron_investor", {"email": "cron.investor@example.com"}) is True
+    assert update_user_price_sync_prefs("cron_investor", stock_sync_freq="30m", mf_sync_freq="nightly", alert_email_freq="immediate") is True
+    prefs = get_user_price_sync_prefs("cron_investor")
+    assert prefs["stock_sync_freq"] == "30m" and prefs["mf_sync_freq"] == "nightly" and prefs["alert_email_freq"] == "immediate"
+
+    batch_insert_investments([
+        # MF matched by exact ISIN, crosses +20% target profit!
+        {
+            "name_or_symbol": "PPFAS Flexi Cap",
+            "type": "Mutual Funds",
+            "platform": "Coin",
+            "amount": 100000.0,
+            "current_value": 110000.0,
+            "units": 1500.0,
+            "avg_buy_price": 66.67,
+            "isin": "INF879O01027",
+            "target_profit_pct": 20.0,
+        },
+        # Stock matched via NSE alias 'HDFC Bank' -> HDFCBANK.NS, breaches -10% stop-loss!
+        {
+            "name_or_symbol": "HDFC Bank",
+            "type": "Equity",
+            "platform": "Zerodha",
+            "amount": 100000.0,
+            "current_value": 95000.0,
+            "units": 50.0,
+            "avg_buy_price": 2000.0,
+            "stop_loss_pct": -10.0,
+        },
+        # Manual Fixed Deposit -> MUST remain completely untouched
+        {
+            "name_or_symbol": "SBI FD 2027",
+            "type": "Deposits",
+            "platform": "SBI",
+            "amount": 50000.0,
+            "current_value": 53500.0,
+            "units": 0.0,
+        },
+        # Unmatched mystery stock -> flagged 'Needs Ticker'
+        {
+            "name_or_symbol": "MYSTERYUNLISTEDCO",
+            "type": "Equity",
+            "platform": "Zerodha",
+            "amount": 10000.0,
+            "current_value": 10000.0,
+            "units": 10.0,
+        },
+    ], username="cron_investor", family_id=1)
+
+    def _mock_stock_fetcher(tickers):
+        out = {}
+        if "HDFCBANK.NS" in tickers:
+            out["HDFCBANK.NS"] = {
+                "ticker": "HDFCBANK.NS",
+                "price": 1700.0,       # 50 * 1700 = 85,000 (-15% return -> stop loss hit!)
+                "prev_close": 1750.0,  # 1D change = -2,500
+                "as_of": "2026-12-04",
+                "source": "NSE",
+            }
+        return out
+
+    sent_emails = []
+    def _mock_email_sender(to_email, full_name, alerts, digest_label):
+        sent_emails.append({"to": to_email, "alerts": alerts, "label": digest_label})
+        return True
+
+    res1 = run_scheduled_price_sync(
+        mode="all",
+        force=False,
+        dry_run=False,
+        now_utc=now_utc,
+        amfi_catalog=catalog,
+        stock_fetcher=_mock_stock_fetcher,
+        email_sender=_mock_email_sender,
+    )
+    assert res1["status"] == "success"
+    assert res1["updated"] >= 2
+    assert res1["unmatched"] >= 1
+    assert res1["alerts_sent"] == 2
+    assert len(sent_emails) == 1 and sent_emails[0]["to"] == "cron.investor@example.com"
+
+    # Verify DB values updated accurately & FD untouched
+    inv_df = get_user_investments_df(username="cron_investor", family_id=1)
+    ppfas = inv_df[inv_df["isin"] == "INF879O01027"].iloc[0]
+    assert float(ppfas["current_value"]) == 132750.0  # 1500 * 88.50
+    assert ppfas["price_source"] == "AMFI" and ppfas["ticker_symbol"] == "122639"
+
+    hdfc = inv_df[inv_df["description"] == "HDFC Bank"].iloc[0]
+    assert float(hdfc["current_value"]) == 85000.0    # 50 * 1700
+    assert float(hdfc["day_change_val"]) == -2500.0   # 50 * (1700 - 1750)
+    assert hdfc["ticker_symbol"] == "HDFCBANK.NS" and hdfc["price_source"] == "NSE"
+
+    fd = inv_df[inv_df["description"] == "SBI FD 2027"].iloc[0]
+    assert float(fd["current_value"]) == 53500.0      # untouched!
+
+    myst = inv_df[inv_df["description"] == "MYSTERYUNLISTEDCO"].iloc[0]
+    assert save_holding_ticker(int(myst["id"]), "TCS.NS") is True
+
+    # Alert deduplication: running again same day with force=True must NOT resend duplicate immediate alerts!
+    assert was_price_alert_sent_today("cron_investor", int(hdfc["id"]), "stop_loss") is True
+    sent_emails.clear()
+    res2 = run_scheduled_price_sync(
+        mode="all",
+        force=True,
+        dry_run=False,
+        now_utc=now_utc + _dt.timedelta(minutes=35),
+        amfi_catalog=catalog,
+        stock_fetcher=_mock_stock_fetcher,
+        email_sender=_mock_email_sender,
+    )
+    assert res2["alerts_sent"] == 0 and len(sent_emails) == 0
+
+    # Sync monitor audit log recorded both runs
+    runs_df = get_recent_price_sync_runs(limit=10)
+    assert len(runs_df) >= 2
+
+    print("✅ Live price cron sync (AMFI ISIN + NSE yfinance + user cadence + deduplicated alert emails) test passed.")
+
+
 if __name__ == "__main__":
     try:
         test_strict_uploaded_date_enforcement()
@@ -2004,6 +2168,7 @@ if __name__ == "__main__":
         test_closed_beta_readiness()
         test_biometric_oidc_auth_and_linking()
         test_indian_dmy_date_parsing_and_transactions()
+        test_live_price_cron_sync_and_alerts()
         print("🎉 All test suite assertions passed successfully!")
     finally:
         if os.path.exists(database.DB_PATH):

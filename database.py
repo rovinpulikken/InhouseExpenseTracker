@@ -683,6 +683,18 @@ def _run_db_migrations(cursor):
         cursor.execute("ALTER TABLE users ADD COLUMN onboarding_completed INTEGER DEFAULT 0")
     if "onboarding_checklist_dismissed" not in u_cols:
         cursor.execute("ALTER TABLE users ADD COLUMN onboarding_checklist_dismissed INTEGER DEFAULT 0")
+    if "stock_sync_freq" not in u_cols:
+        cursor.execute("ALTER TABLE users ADD COLUMN stock_sync_freq TEXT DEFAULT 'hourly'")
+    if "mf_sync_freq" not in u_cols:
+        cursor.execute("ALTER TABLE users ADD COLUMN mf_sync_freq TEXT DEFAULT 'nightly'")
+    if "alert_email_freq" not in u_cols:
+        cursor.execute("ALTER TABLE users ADD COLUMN alert_email_freq TEXT DEFAULT 'off'")
+    if "last_stock_sync_at" not in u_cols:
+        cursor.execute("ALTER TABLE users ADD COLUMN last_stock_sync_at TIMESTAMP")
+    if "last_mf_sync_at" not in u_cols:
+        cursor.execute("ALTER TABLE users ADD COLUMN last_mf_sync_at TIMESTAMP")
+    if "last_alert_email_at" not in u_cols:
+        cursor.execute("ALTER TABLE users ADD COLUMN last_alert_email_at TIMESTAMP")
     # 3. Expenses Table
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS expenses (
@@ -780,6 +792,50 @@ def _run_db_migrations(cursor):
         cursor.execute("ALTER TABLE investments ADD COLUMN folio_number TEXT DEFAULT ''")
     if "last_reconciled_at" not in i_cols:
         cursor.execute("ALTER TABLE investments ADD COLUMN last_reconciled_at TIMESTAMP")
+    if "ticker_symbol" not in i_cols:
+        cursor.execute("ALTER TABLE investments ADD COLUMN ticker_symbol TEXT DEFAULT ''")
+    if "prev_close_price" not in i_cols:
+        cursor.execute("ALTER TABLE investments ADD COLUMN prev_close_price REAL DEFAULT 0.0")
+    if "price_source" not in i_cols:
+        cursor.execute("ALTER TABLE investments ADD COLUMN price_source TEXT DEFAULT 'Manual'")
+    if "price_sync_status" not in i_cols:
+        cursor.execute("ALTER TABLE investments ADD COLUMN price_sync_status TEXT DEFAULT ''")
+    if "price_as_of" not in i_cols:
+        cursor.execute("ALTER TABLE investments ADD COLUMN price_as_of TEXT DEFAULT ''")
+
+    # 5a. Price Sync Audit Runs Table (tracks automated cron + manual live price refreshes)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS price_sync_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_type TEXT NOT NULL DEFAULT 'manual',
+            started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            finished_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            status TEXT DEFAULT 'success',
+            total_holdings INTEGER DEFAULT 0,
+            updated_count INTEGER DEFAULT 0,
+            unmatched_count INTEGER DEFAULT 0,
+            failed_count INTEGER DEFAULT 0,
+            alerts_sent INTEGER DEFAULT 0,
+            duration_ms INTEGER DEFAULT 0,
+            notes TEXT DEFAULT ''
+        )
+    """)
+
+    # 5a2. Price Alert Log Table (deduplicates stop-loss / target alert emails per holding/day)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS price_alert_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            family_id INTEGER DEFAULT 1,
+            investment_id INTEGER NOT NULL,
+            alert_type TEXT NOT NULL,
+            holding_name TEXT DEFAULT '',
+            returns_pct REAL DEFAULT 0.0,
+            threshold_pct REAL DEFAULT 0.0,
+            sent_via TEXT DEFAULT 'email',
+            sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
 
     # 5b. Email Sync Log Table (prevents re-scanning already-reconciled emails)
     cursor.execute("""
@@ -2145,6 +2201,9 @@ def batch_insert_investments(investments_list: List[Dict[str, Any]], username: s
     count = 0
     fid = int(family_id) if family_id is not None else None
     for inv in investments_list:
+        _u_val = float(inv.get("units", 0.0) or 0.0)
+        _c_val = float(inv.get("current_value", inv.get("amount", 0.0)) or 0.0)
+        _init_unit_px = round(_c_val / _u_val, 4) if _u_val > 0 and _c_val > 0 else 0.0
         cursor.execute("""
             INSERT INTO investments (username, platform, investment_type, investment_amount, year_invested, current_value, family_id, units, avg_buy_price, market_cap, sector_segment, last_live_price, last_updated_at, description, resolved_name, stop_loss_pct, target_profit_pct, isin, folio_number, last_reconciled_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -2154,13 +2213,13 @@ def batch_insert_investments(investments_list: List[Dict[str, Any]], username: s
             inv.get("type", "Equity"), 
             float(inv.get("amount", 0.0)), 
             int(inv.get("year_invested", datetime.datetime.now().year)), 
-            float(inv.get("current_value", inv.get("amount", 0.0))), 
+            _c_val, 
             fid,
-            float(inv.get("units", 0.0)),
+            _u_val,
             float(inv.get("avg_buy_price", 0.0)),
             inv.get("market_cap", "Unknown"),
             inv.get("sector_segment", "Unknown"),
-            float(inv.get("current_value", 0.0)), # use current_value as proxy for last live price initially
+            _init_unit_px,
             inv.get("name_or_symbol", inv.get("platform", "Unknown")),
             inv.get("resolved_name", ""),
             float(inv.get("stop_loss_pct", 0.0)),
@@ -2175,7 +2234,14 @@ def batch_insert_investments(investments_list: List[Dict[str, Any]], username: s
 
 def get_user_investments_df(username: Optional[str] = None, family_id: Optional[int] = 1) -> pd.DataFrame:
     conn = get_connection()
-    query = "SELECT id, username, platform, investment_type, investment_amount, year_invested, current_value, family_id, units, avg_buy_price, market_cap, sector_segment, last_live_price, last_updated_at, created_at, description, resolved_name, stop_loss_pct, target_profit_pct, isin, folio_number, last_reconciled_at FROM investments"
+    query = (
+        "SELECT id, username, platform, investment_type, investment_amount, year_invested, "
+        "current_value, family_id, units, avg_buy_price, market_cap, sector_segment, "
+        "last_live_price, last_updated_at, created_at, description, resolved_name, "
+        "stop_loss_pct, target_profit_pct, isin, folio_number, last_reconciled_at, "
+        "ticker_symbol, prev_close_price, price_source, price_sync_status, price_as_of "
+        "FROM investments"
+    )
     params = []
     if family_id is not None and family_id != 0:
         query += " WHERE family_id = ?"
@@ -2197,13 +2263,23 @@ def get_user_investments_df(username: Optional[str] = None, family_id: Optional[
         amt = df["investment_amount"]
         returns_pct = ((df["current_value"] - amt) / amt) * 100.0
         df["returns_pct"] = returns_pct.where(amt > 0, 0.0).round(2)
-        
+
+        # Compute 1-day P&L where live & previous close prices are available
+        _live = pd.to_numeric(df.get("last_live_price", 0.0), errors="coerce").fillna(0.0)
+        _prev = pd.to_numeric(df.get("prev_close_price", 0.0), errors="coerce").fillna(0.0)
+        _units = pd.to_numeric(df.get("units", 0.0), errors="coerce").fillna(0.0)
+        _valid_1d = (_live > 0) & (_prev > 0) & (_units > 0)
+        df["day_change_val"] = ((_live - _prev) * _units).where(_valid_1d, 0.0).round(2)
+        df["day_change_pct"] = (((_live - _prev) / _prev) * 100.0).where(_valid_1d, 0.0).round(2)
+
         # If description is missing for legacy entries, fill with platform
         if "description" not in df.columns:
             df["description"] = df["platform"]
         else:
             df["description"] = df["description"].fillna(df["platform"])
-            
+        for _tc in ("ticker_symbol", "price_source", "price_sync_status", "price_as_of"):
+            if _tc in df.columns:
+                df[_tc] = df[_tc].fillna("")
     return df
 
 def update_investments_df(df: pd.DataFrame) -> int:
@@ -2227,11 +2303,16 @@ def update_investments_df(df: pd.DataFrame) -> int:
             avg_buy_price = float(row.get("avg_buy_price", 0.0))
             market_cap = str(row.get("market_cap", "Unknown"))
             sector_segment = str(row.get("sector_segment", "Unknown"))
-            last_live_price = float(row.get("last_live_price", 0.0))
+            last_live_price = float(row.get("last_live_price", 0.0) or 0.0)
+            prev_close_price = float(row.get("prev_close_price", 0.0) or 0.0)
             description = str(row.get("description", platform))
             resolved_name = str(row.get("resolved_name", ""))
-            stop_loss_pct = float(row.get("stop_loss_pct", 0.0))
-            target_profit_pct = float(row.get("target_profit_pct", 0.0))
+            stop_loss_pct = float(row.get("stop_loss_pct", 0.0) or 0.0)
+            target_profit_pct = float(row.get("target_profit_pct", 0.0) or 0.0)
+            ticker_symbol = str(row.get("ticker_symbol", "") or "").strip()
+            price_source = str(row.get("price_source", "") or "Manual").strip()
+            price_sync_status = str(row.get("price_sync_status", "") or "").strip()
+            price_as_of = str(row.get("price_as_of", "") or "").strip()
         except (ValueError, TypeError):
             continue
 
@@ -2247,12 +2328,24 @@ def update_investments_df(df: pd.DataFrame) -> int:
                 market_cap = ?,
                 sector_segment = ?,
                 last_live_price = ?,
+                prev_close_price = ?,
                 description = ?,
                 resolved_name = ?,
                 stop_loss_pct = ?,
-                target_profit_pct = ?
+                target_profit_pct = ?,
+                ticker_symbol = ?,
+                price_source = ?,
+                price_sync_status = ?,
+                price_as_of = ?,
+                last_updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
-        """, (platform, inv_type, inv_amt, yr, curr_val, units, avg_buy_price, market_cap, sector_segment, last_live_price, description, resolved_name, stop_loss_pct, target_profit_pct, int(inv_id)))
+        """, (
+            platform, inv_type, inv_amt, yr, curr_val, units, avg_buy_price,
+            market_cap, sector_segment, last_live_price, prev_close_price,
+            description, resolved_name, stop_loss_pct, target_profit_pct,
+            ticker_symbol, price_source, price_sync_status, price_as_of,
+            int(inv_id),
+        ))
         updated_count += 1
 
     conn.commit()
@@ -3908,3 +4001,356 @@ def join_oidc_family_by_code(
     u_info["oidc_sub"] = oidc_sub
     u_info["oidc_provider"] = provider
     return True, msg, u_info
+
+
+# ----------------------------------------------------
+# LIVE PRICE SYNC PREFERENCES, BATCH UPDATES & ALERTS
+# ----------------------------------------------------
+def get_user_price_sync_prefs(username: str) -> Dict[str, Any]:
+    """Return user's auto live-price sync & alert email frequency settings."""
+    defaults = {
+        "stock_sync_freq": "hourly",
+        "mf_sync_freq": "nightly",
+        "alert_email_freq": "off",
+        "last_stock_sync_at": None,
+        "last_mf_sync_at": None,
+        "last_alert_email_at": None,
+    }
+    if not username:
+        return defaults
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            """
+            SELECT stock_sync_freq, mf_sync_freq, alert_email_freq,
+                   last_stock_sync_at, last_mf_sync_at, last_alert_email_at
+            FROM users WHERE LOWER(username) = ?
+            """,
+            (username.strip().lower(),),
+        )
+        row = cursor.fetchone()
+        if not row:
+            return defaults
+        return {
+            "stock_sync_freq": (row[0] or "hourly"),
+            "mf_sync_freq": (row[1] or "nightly"),
+            "alert_email_freq": (row[2] or "off"),
+            "last_stock_sync_at": row[3],
+            "last_mf_sync_at": row[4],
+            "last_alert_email_at": row[5],
+        }
+    except Exception:
+        return defaults
+    finally:
+        conn.close()
+
+
+def update_user_price_sync_prefs(
+    username: str,
+    stock_sync_freq: str = "hourly",
+    mf_sync_freq: str = "nightly",
+    alert_email_freq: str = "off",
+) -> bool:
+    if not username:
+        return False
+    valid_stock = {"30m", "hourly", "twice_daily", "daily", "off"}
+    valid_mf = {"nightly", "weekly", "off"}
+    valid_alert = {"off", "immediate", "daily", "weekly"}
+    sf = stock_sync_freq if stock_sync_freq in valid_stock else "hourly"
+    mf = mf_sync_freq if mf_sync_freq in valid_mf else "nightly"
+    af = alert_email_freq if alert_email_freq in valid_alert else "off"
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            """
+            UPDATE users
+            SET stock_sync_freq = ?, mf_sync_freq = ?, alert_email_freq = ?
+            WHERE LOWER(username) = ?
+            """,
+            (sf, mf, af, username.strip().lower()),
+        )
+        conn.commit()
+        return True
+    except Exception as e:
+        print(f"update_user_price_sync_prefs error: {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def get_all_users_sync_prefs() -> List[Dict[str, Any]]:
+    """Return all users with their sync frequencies, email, and last sync timestamps (for cron)."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            """
+            SELECT username, family_id, full_name, email,
+                   stock_sync_freq, mf_sync_freq, alert_email_freq,
+                   last_stock_sync_at, last_mf_sync_at, last_alert_email_at
+            FROM users
+            """
+        )
+        rows = cursor.fetchall()
+        out = []
+        for r in rows:
+            out.append({
+                "username": r[0],
+                "family_id": int(r[1]) if r[1] is not None else 1,
+                "full_name": r[2] or r[0],
+                "email": (r[3] or "").strip(),
+                "stock_sync_freq": r[4] or "hourly",
+                "mf_sync_freq": r[5] or "nightly",
+                "alert_email_freq": r[6] or "off",
+                "last_stock_sync_at": r[7],
+                "last_mf_sync_at": r[8],
+                "last_alert_email_at": r[9],
+            })
+        return out
+    except Exception as e:
+        print(f"get_all_users_sync_prefs error: {e}")
+        return []
+    finally:
+        conn.close()
+
+
+def mark_user_price_synced(username: str, sync_kind: str = "all") -> bool:
+    if not username:
+        return False
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        u = username.strip().lower()
+        if sync_kind == "stocks":
+            cursor.execute("UPDATE users SET last_stock_sync_at = CURRENT_TIMESTAMP WHERE LOWER(username) = ?", (u,))
+        elif sync_kind == "mf":
+            cursor.execute("UPDATE users SET last_mf_sync_at = CURRENT_TIMESTAMP WHERE LOWER(username) = ?", (u,))
+        else:
+            cursor.execute(
+                "UPDATE users SET last_stock_sync_at = CURRENT_TIMESTAMP, last_mf_sync_at = CURRENT_TIMESTAMP WHERE LOWER(username) = ?",
+                (u,),
+            )
+        conn.commit()
+        return True
+    except Exception:
+        return False
+    finally:
+        conn.close()
+
+
+def apply_live_price_updates(updates: List[Dict[str, Any]]) -> int:
+    """Batch-update only live price fields on investments without altering user metadata."""
+    if not updates:
+        return 0
+    conn = get_connection()
+    cursor = conn.cursor()
+    cnt = 0
+    try:
+        for u in updates:
+            inv_id = u.get("id")
+            if not inv_id:
+                continue
+            cursor.execute(
+                """
+                UPDATE investments
+                SET last_live_price = ?,
+                    prev_close_price = ?,
+                    current_value = ?,
+                    ticker_symbol = ?,
+                    price_source = ?,
+                    price_sync_status = ?,
+                    price_as_of = ?,
+                    last_updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (
+                    float(u.get("last_live_price", 0.0) or 0.0),
+                    float(u.get("prev_close_price", 0.0) or 0.0),
+                    float(u.get("current_value", 0.0) or 0.0),
+                    str(u.get("ticker_symbol", "") or "").strip(),
+                    str(u.get("price_source", "Manual") or "Manual").strip(),
+                    str(u.get("price_sync_status", "") or "").strip(),
+                    str(u.get("price_as_of", "") or "").strip(),
+                    int(inv_id),
+                ),
+            )
+            cnt += 1
+        conn.commit()
+        return cnt
+    except Exception as e:
+        print(f"apply_live_price_updates error: {e}")
+        return cnt
+    finally:
+        conn.close()
+
+
+def save_holding_ticker(
+    investment_id: int,
+    ticker_symbol: str,
+    isin: str = "",
+    resolved_name: str = "",
+) -> bool:
+    """Persist a user-chosen NSE/BSE ticker or AMFI scheme code for a holding."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        fields = ["ticker_symbol = ?", "price_sync_status = 'OK'"]
+        params: List[Any] = [str(ticker_symbol or "").strip()]
+        if isin and str(isin).strip():
+            fields.append("isin = ?")
+            params.append(str(isin).strip().upper())
+        if resolved_name and str(resolved_name).strip():
+            fields.append("resolved_name = ?")
+            params.append(str(resolved_name).strip())
+        params.append(int(investment_id))
+        cursor.execute(f"UPDATE investments SET {', '.join(fields)} WHERE id = ?", tuple(params))
+        conn.commit()
+        return True
+    except Exception as e:
+        print(f"save_holding_ticker error: {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def record_price_sync_run(
+    run_type: str,
+    status: str = "success",
+    total_holdings: int = 0,
+    updated_count: int = 0,
+    unmatched_count: int = 0,
+    failed_count: int = 0,
+    alerts_sent: int = 0,
+    duration_ms: int = 0,
+    notes: str = "",
+) -> bool:
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            """
+            INSERT INTO price_sync_runs
+                (run_type, status, total_holdings, updated_count, unmatched_count,
+                 failed_count, alerts_sent, duration_ms, notes, started_at, finished_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """,
+            (
+                str(run_type or "manual")[:40],
+                str(status or "success")[:30],
+                int(total_holdings),
+                int(updated_count),
+                int(unmatched_count),
+                int(failed_count),
+                int(alerts_sent),
+                int(duration_ms),
+                str(notes or "")[:500],
+            ),
+        )
+        conn.commit()
+        return True
+    except Exception as e:
+        print(f"record_price_sync_run error: {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def get_recent_price_sync_runs(limit: int = 25) -> pd.DataFrame:
+    conn = get_connection()
+    try:
+        return pd.read_sql_query(
+            """
+            SELECT id, run_type, finished_at, status, total_holdings,
+                   updated_count, unmatched_count, failed_count, alerts_sent,
+                   duration_ms, notes
+            FROM price_sync_runs
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            conn,
+            params=(int(limit),),
+        )
+    except Exception:
+        return pd.DataFrame()
+    finally:
+        conn.close()
+
+
+def was_price_alert_sent_today(username: str, investment_id: int, alert_type: str) -> bool:
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        today_str = datetime.date.today().isoformat()
+        cursor.execute(
+            """
+            SELECT COUNT(*) FROM price_alert_log
+            WHERE LOWER(username) = ? AND investment_id = ? AND alert_type = ?
+              AND DATE(sent_at) = ?
+            """,
+            (username.strip().lower(), int(investment_id), str(alert_type), today_str),
+        )
+        row = cursor.fetchone()
+        return bool(row and int(row[0]) > 0)
+    except Exception:
+        return False
+    finally:
+        conn.close()
+
+
+def log_price_alert(
+    username: str,
+    family_id: int,
+    investment_id: int,
+    alert_type: str,
+    holding_name: str,
+    returns_pct: float,
+    threshold_pct: float,
+    sent_via: str = "email",
+) -> bool:
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            """
+            INSERT INTO price_alert_log
+                (username, family_id, investment_id, alert_type, holding_name,
+                 returns_pct, threshold_pct, sent_via)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                username.strip().lower(),
+                int(family_id or 1),
+                int(investment_id),
+                str(alert_type),
+                str(holding_name or "")[:120],
+                float(returns_pct or 0.0),
+                float(threshold_pct or 0.0),
+                str(sent_via or "email"),
+            ),
+        )
+        conn.commit()
+        return True
+    except Exception:
+        return False
+    finally:
+        conn.close()
+
+
+def mark_user_alert_email_sent(username: str) -> bool:
+    if not username:
+        return False
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "UPDATE users SET last_alert_email_at = CURRENT_TIMESTAMP WHERE LOWER(username) = ?",
+            (username.strip().lower(),),
+        )
+        conn.commit()
+        return True
+    except Exception:
+        return False
+    finally:
+        conn.close()

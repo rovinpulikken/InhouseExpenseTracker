@@ -1,5 +1,20 @@
 # Release Notes
 
+## v1.24.0 (2026-12-04)
+### Added — Automated Live Price Cron Sync (AMFI Mutual Funds + NSE/BSE Stocks) & User-Controlled Alert Emails
+- **Real Market Price Engine (`live_market_tracker.py`):**
+  - Fixed AMFI `NAVAll.txt` parsing (`splitlines()`) and added 3-tier Mutual Fund matching: **Exact ISIN** → **AMFI Scheme Code** → **Normalized Scheme Name** (respecting Direct/Regular & Growth/IDCW).
+  - Replaced simulated stock prices with real batched NSE (`.NS`) / BSE (`.BO`) quotes via `yfinance`, with symbol deduplication, curated Indian stock/ETF alias mapping, 1-day P&L (`prev_close_price`), manual-asset protection (FD/PPF/EPF untouched), and `>45%` anomaly glitch guards.
+- **Headless GitHub Actions Cron + User-Controlled Cadence (`scripts/sync_prices_job.py`, `.github/workflows/sync_live_prices.yml`, `database.py`, `email_utils.py`):**
+  - Added `.github/workflows/sync_live_prices.yml` running Mon–Fri every 30 min during NSE hours (`09:30–16:00 IST`) for stocks and twice nightly (`21:30 & 23:30 IST`) for AMFI NAVs (plus manual `workflow_dispatch`), writing directly to Turso Cloud DB at \$0/month.
+  - Added per-user cadence columns (`stock_sync_freq`, `mf_sync_freq`, `alert_email_freq`), live price metadata columns (`ticker_symbol`, `prev_close_price`, `price_source`, `price_sync_status`, `price_as_of`), `price_sync_runs` audit log, and `price_alert_log` (deduplicates immediate Stop-Loss / Target Hit alert emails to max 1 per holding/day).
+  - Extended `email_utils.py` with `send_price_alert_email()` supporting both `st.secrets["smtp"]` and headless `SMTP_*` environment variables.
+- **Portfolio, Settings & Admin UX (`views/portfolio.py`, `views/settings.py`, `views/admin.py`, `app.py`):**
+  - Added Portfolio header freshness badge (`🟢 Live` / `🌙 Closed` / `🟠 N need ticker`), **Today's Change (1D)** KPI card, dismissible in-app **Stop-Loss / Target Hit** alert banner, 60-second cooldown on **`🔄 Sync Live Prices`**, per-holding feed badges, and a 1-tap **`🟠 Fix Unmatched Holdings`** helper with live ticker test & save.
+  - Added **⏱️ Automated Live Price Sync & Alert Emails** preferences form in `Settings → 🔌 Integrations` where each user sets their own stock sync cadence, MF sync cadence, and alert email frequency.
+  - Added **`⏱️ Sync Monitor`** sub-tab inside `👑 Admin` displaying recent cron/manual runs and GitHub Actions setup checklist.
+- **Unit Tests (`test_app.py`):** Added `test_live_price_cron_sync_and_alerts` covering AMFI ISIN matching, NSE batch pricing, manual-asset protection, per-user cadence gating, alert email deduplication, and audit logging.
+
 ## v1.23.4 (2026-12-04)
 ### Fixed — Indian `DD/MM/YYYY` Date Parsing & Display Across Transactions (No More Day/Month Swaps)
 - **Root Cause:** Multiple import/reconciliation paths (`views/transactions.py` AI import, `_import_from_excel_or_csv`, `reconciliation_engine._safe_date`) parsed numeric dates with pandas' US `MM/DD/YYYY` default (`dayfirst=False`), and Gemini statement prompts did not explicitly enforce Indian `DD/MM/YYYY` order — causing dates like `12/10/2026` (12 Oct 2026) to flip to `2026-12-10` (10 Dec 2026). Additionally, `DateColumn` and `st.date_input` used default US/ISO formatting.

@@ -15,6 +15,153 @@ def _get_hero_b64() -> str:
     return ""
 
 
+def _get_smtp_config():
+    """Read SMTP configuration from st.secrets['smtp'] or environment variables (for headless cron jobs)."""
+    try:
+        if "smtp" in st.secrets:
+            smtp_conf = st.secrets["smtp"]
+            user = smtp_conf.get("username")
+            pwd = smtp_conf.get("password")
+            if user and pwd:
+                return {
+                    "server": smtp_conf.get("server", "smtp.gmail.com"),
+                    "port": int(smtp_conf.get("port", 465)),
+                    "username": user,
+                    "password": pwd,
+                }
+    except Exception:
+        pass
+
+    env_user = os.environ.get("SMTP_USER") or os.environ.get("SMTP_USERNAME") or ""
+    env_pwd = os.environ.get("SMTP_PASSWORD") or ""
+    if env_user and env_pwd:
+        return {
+            "server": os.environ.get("SMTP_SERVER", "smtp.gmail.com"),
+            "port": int(os.environ.get("SMTP_PORT", "465")),
+            "username": env_user,
+            "password": env_pwd,
+        }
+    return None
+
+
+def is_smtp_configured() -> bool:
+    """Return True if SMTP credentials are available via secrets or environment."""
+    return _get_smtp_config() is not None
+
+
+def _send_mime_message(msg: MIMEMultipart, smtp_cfg: dict) -> bool:
+    smtp_server = smtp_cfg["server"]
+    smtp_port = int(smtp_cfg["port"])
+    sender_email = smtp_cfg["username"]
+    sender_password = smtp_cfg["password"]
+    if smtp_port == 465:
+        with smtplib.SMTP_SSL(smtp_server, smtp_port, timeout=15) as server:
+            server.login(sender_email, sender_password)
+            server.send_message(msg)
+    else:
+        with smtplib.SMTP(smtp_server, smtp_port, timeout=15) as server:
+            server.starttls()
+            server.login(sender_email, sender_password)
+            server.send_message(msg)
+    return True
+
+
+def send_price_alert_email(
+    to_email: str,
+    full_name: str,
+    alerts: list,
+    digest_label: str = "Portfolio Price Alert",
+) -> bool:
+    """
+    Send a branded HTML + plain-text stop-loss / target-profit alert email.
+    Works both inside Streamlit and in headless GitHub Actions cron runs.
+    """
+    if not to_email or not alerts:
+        return False
+    smtp_cfg = _get_smtp_config()
+    if not smtp_cfg:
+        return False
+
+    try:
+        sender_email = smtp_cfg["username"]
+        msg = MIMEMultipart("alternative")
+        msg["From"] = f"FinCompass <{sender_email}>"
+        msg["To"] = to_email
+        msg["Subject"] = f"🧭 FinCompass — {digest_label} ({len(alerts)} holding{'s' if len(alerts) != 1 else ''})"
+
+        plain_lines = [
+            f"Hi {full_name or 'there'},",
+            "",
+            f"Your scheduled FinCompass live price sync detected {len(alerts)} portfolio alert(s):",
+            "",
+        ]
+        html_rows = []
+        for a in alerts:
+            kind = a.get("alert_type", "alert")
+            is_sl = kind == "stop_loss"
+            badge = "🔴 STOP LOSS HIT" if is_sl else "🎯 TARGET PROFIT HIT"
+            color = "#f87171" if is_sl else "#34d399"
+            name = a.get("holding_name", "Holding")
+            ret = float(a.get("returns_pct", 0.0))
+            thresh = float(a.get("threshold_pct", 0.0))
+            val = float(a.get("current_value", 0.0))
+            plain_lines.append(
+                f"  - [{badge}] {name}: Return {ret:+.1f}% (Limit {thresh:+.1f}%) | Current Value: Rs. {val:,.0f}"
+            )
+            html_rows.append(
+                f"<tr>"
+                f"<td style='padding:10px 12px;border-bottom:1px solid #334155;color:#f8fafc;font-weight:600;'>{name}</td>"
+                f"<td style='padding:10px 12px;border-bottom:1px solid #334155;color:{color};font-weight:700;'>{badge}</td>"
+                f"<td style='padding:10px 12px;border-bottom:1px solid #334155;color:{color};text-align:right;'>{ret:+.1f}%<br><span style='color:#94a3b8;font-size:11px;'>limit {thresh:+.1f}%</span></td>"
+                f"<td style='padding:10px 12px;border-bottom:1px solid #334155;color:#e2e8f0;text-align:right;'>&#8377; {val:,.0f}</td>"
+                f"</tr>"
+            )
+
+        plain_lines.extend([
+            "",
+            "You can adjust your sync and email alert frequency anytime under Settings -> Integrations in FinCompass.",
+            "— FinCompass",
+        ])
+        plain_body = "\n".join(plain_lines)
+
+        html_body = f"""<!DOCTYPE html>
+<html><body style="margin:0;padding:0;background:#0f172a;font-family:'Segoe UI',Arial,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0" style="background:#0f172a;padding:24px 12px;">
+    <tr><td align="center">
+      <table width="600" cellpadding="0" cellspacing="0" style="background:#1e293b;border-radius:14px;border:1px solid #334155;overflow:hidden;">
+        <tr><td style="padding:20px 28px;background:linear-gradient(135deg,#0f172a,#1e3a5f);">
+          <div style="font-size:1.35rem;font-weight:900;color:#38bdf8;">🧭 FinCompass · {digest_label}</div>
+          <div style="color:#94a3b8;font-size:0.85rem;margin-top:4px;">Automated Market Alert for {full_name or 'your portfolio'}</div>
+        </td></tr>
+        <tr><td style="padding:20px 24px;">
+          <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:13px;">
+            <thead>
+              <tr style="background:#0f172a;color:#94a3b8;text-align:left;">
+                <th style="padding:8px 12px;">Holding</th>
+                <th style="padding:8px 12px;">Alert</th>
+                <th style="padding:8px 12px;text-align:right;">Return</th>
+                <th style="padding:8px 12px;text-align:right;">Current Value</th>
+              </tr>
+            </thead>
+            <tbody>{''.join(html_rows)}</tbody>
+          </table>
+          <p style="color:#94a3b8;font-size:12px;margin-top:18px;">
+            Manage your live price sync cadence and alert email frequency anytime under <strong>Settings &rarr; Integrations</strong>.
+          </p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body></html>"""
+
+        msg.attach(MIMEText(plain_body, "plain"))
+        msg.attach(MIMEText(html_body, "html"))
+        return _send_mime_message(msg, smtp_cfg)
+    except Exception as e:
+        print(f"Failed to send price alert email: {e}")
+        return False
+
+
 def send_otp_email(to_email: str, otp_code: str) -> bool:
     """
     Sends a branded HTML OTP email using standard smtplib.
