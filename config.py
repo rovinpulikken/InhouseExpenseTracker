@@ -1,5 +1,5 @@
 import datetime
-from typing import Tuple, List
+from typing import Tuple, List, Optional
 
 # Standard Expense Categories for Indian Households
 EXPENSE_CATEGORIES = [
@@ -170,4 +170,104 @@ def format_month_label(month_year_str: str) -> str:
         return f"{dt.strftime('%B %Y')} ({month_year_str.strip()})"
     except Exception:
         return month_year_str
+
+
+def parse_indian_date(raw_date) -> Optional[datetime.date]:
+    """
+    Unambiguously parse transaction dates with Indian DD/MM/YYYY priority while
+    preserving ISO YYYY-MM-DD strings strictly as Year-Month-Day across pandas 2.x/3.x.
+
+    Examples:
+      - '2026-10-12'   -> 2026-10-12 (12 Oct 2026, NEVER flipped to Dec 10)
+      - '12/10/2026'   -> 2026-10-12 (12 Oct 2026, DD/MM/YYYY)
+      - '12-10-2026'   -> 2026-10-12 (12 Oct 2026, DD-MM-YYYY)
+      - '12.10.26'     -> 2026-10-12 (12 Oct 2026, DD.MM.YY)
+      - '12 Oct 2026'  -> 2026-10-12
+      - 'Oct 12, 2026' -> 2026-10-12
+    """
+    import re
+    import pandas as pd
+
+    if raw_date is None:
+        return None
+    if isinstance(raw_date, datetime.datetime):
+        return raw_date.date()
+    if isinstance(raw_date, datetime.date):
+        return raw_date
+    try:
+        if pd.isna(raw_date):
+            return None
+    except Exception:
+        pass
+
+    s = str(raw_date).strip()
+    if not s or s.lower() in ("nat", "nan", "none", "null"):
+        return None
+
+    # 1. Strict ISO YYYY-MM-DD / YYYY/MM/DD (with optional time component)
+    m_iso = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s].*)?$", s)
+    if m_iso:
+        y, mo, d = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
+        try:
+            return datetime.date(y, mo, d)
+        except ValueError:
+            # Handle rare swapped YYYY-DD-MM if month > 12 and day <= 12
+            if mo > 12 and d <= 12:
+                try:
+                    return datetime.date(y, d, mo)
+                except ValueError:
+                    pass
+            return None
+
+    # 2. Numeric DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY, DD/MM/YY (Indian day-first!)
+    m_dmy = re.match(r"^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2}|\d{4})(?:[T\s].*)?$", s)
+    if m_dmy:
+        p1, p2, y = int(m_dmy.group(1)), int(m_dmy.group(2)), int(m_dmy.group(3))
+        if y < 100:
+            y = 2000 + y if y < 70 else 1900 + y
+        # Indian standard: p1 = day, p2 = month
+        if 1 <= p2 <= 12 and 1 <= p1 <= 31:
+            try:
+                return datetime.date(y, p2, p1)
+            except ValueError:
+                pass
+        # Fallback if clearly US MM/DD/YYYY (e.g. 10/25/2026 where p2 > 12)
+        if 1 <= p1 <= 12 and 1 <= p2 <= 31:
+            try:
+                return datetime.date(y, p1, p2)
+            except ValueError:
+                pass
+        return None
+
+    # 3. Named-month formats (strip ordinals like '12th Oct 2026' -> '12 Oct 2026')
+    s_clean = re.sub(r"\b(\d{1,2})(?:st|nd|rd|th)\b", r"\1", s, flags=re.IGNORECASE)
+    s_clean = re.sub(r"\s+", " ", s_clean).strip()
+    for fmt in (
+        "%d %b %Y", "%d-%b-%Y", "%d/%b/%Y",
+        "%d %B %Y", "%d-%B-%Y", "%d/%B/%Y",
+        "%d %b %y", "%d-%b-%y", "%d/%b/%y",
+        "%d %B %y", "%d-%B-%y",
+        "%b %d, %Y", "%b %d %Y",
+        "%B %d, %Y", "%B %d %Y",
+        "%d %b, %Y", "%d %B, %Y",
+    ):
+        try:
+            return datetime.datetime.strptime(s_clean, fmt).date()
+        except ValueError:
+            continue
+
+    # 4. Final fallback for RFC-2822 / exotic timestamps (day-first)
+    try:
+        dt = pd.to_datetime(s_clean, dayfirst=True, errors="coerce")
+        if pd.notna(dt):
+            return dt.date()
+    except Exception:
+        pass
+    return None
+
+
+def normalize_indian_date_str(raw_date, fallback: str = "") -> str:
+    """Parse any Indian/ISO date string and return canonical 'YYYY-MM-DD' (or fallback)."""
+    dt = parse_indian_date(raw_date)
+    return dt.isoformat() if dt is not None else fallback
 

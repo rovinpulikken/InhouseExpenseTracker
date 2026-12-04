@@ -125,7 +125,7 @@ def _render_raw_db_log(current_user, user_family_id, is_super_admin: bool) -> No
 
     col_cfg = {
         "id": st.column_config.NumberColumn("ID", disabled=True),
-        "expense_date": st.column_config.DateColumn("Date", required=True),
+        "expense_date": st.column_config.DateColumn("Date (DD/MM/YYYY)", format="DD/MM/YYYY", required=True),
         "transaction_type": st.column_config.SelectboxColumn("Type", options=["Expense", "Income"], required=True),
         "category": st.column_config.SelectboxColumn("Category", options=ui.ALL_TRANSACTION_CATEGORIES, required=True),
         "description": st.column_config.TextColumn("Description"),

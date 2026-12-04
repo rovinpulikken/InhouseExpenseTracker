@@ -10,7 +10,14 @@ import io
 import pandas as pd
 import streamlit as st
 
-from config import EXPENSE_CATEGORIES, format_inr, format_inr_short, format_month_label
+from config import (
+    EXPENSE_CATEGORIES,
+    format_inr,
+    format_inr_short,
+    format_month_label,
+    parse_indian_date,
+    normalize_indian_date_str,
+)
 from categorizer import auto_categorize_records, apply_ml_auto_categorization
 from database import update_user_profile
 import data_layer
@@ -60,6 +67,12 @@ def _import_from_excel_or_csv(file, visibility: str = "Family") -> tuple:
         df = df[df["amount"] > 0]
         if df.empty:
             return None, f"No valid rows with expense amounts > 0 were found in {file.name}."
+
+        # Normalize Indian DD/MM/YYYY & ISO dates unambiguously before duplicate detection
+        df["date"] = df["date"].apply(lambda v: normalize_indian_date_str(v))
+        df = df[df["date"] != ""]
+        if df.empty:
+            return None, f"No valid transaction dates were found in {file.name}."
 
         records = df[["date", "category", "description", "amount", "visibility"]].to_dict("records")
         records = auto_categorize_records(records)
@@ -221,13 +234,13 @@ def _render_ledger(current_user, user_family_id, view_mode: str, selected_fy: st
     if edit_mode:
         st.caption("Edit cells directly, add new rows at the bottom, or check **Delete?** to remove records. Click **Save Changes** when done.")
         if filtered.empty:
-            default_dt = datetime.date.today().isoformat()
+            default_dt = datetime.date.today()
             editor_data = pd.DataFrame([
                 {"id": 0, "expense_date": default_dt, "transaction_type": "Expense", "category": EXPENSE_CATEGORIES[0], "description": "", "amount": 0.0, "visibility": "Family", "Delete?": False}
             ])
         else:
             ed = filtered.copy()
-            ed["expense_date"] = pd.to_datetime(ed["expense_date"], errors="coerce").dt.strftime("%Y-%m-%d")
+            ed["expense_date"] = ed["expense_date"].apply(parse_indian_date)
             ed["Delete?"] = False
             for c in ["id", "category", "description", "amount", "visibility", "transaction_type"]:
                 if c not in ed.columns:
@@ -239,7 +252,7 @@ def _render_ledger(current_user, user_family_id, view_mode: str, selected_fy: st
             num_rows="dynamic",
             column_config={
                 "id": st.column_config.NumberColumn("ID", disabled=True, width="small"),
-                "expense_date": st.column_config.TextColumn("Date (YYYY-MM-DD)", required=True),
+                "expense_date": st.column_config.DateColumn("Date (DD/MM/YYYY)", format="DD/MM/YYYY", required=True),
                 "transaction_type": st.column_config.SelectboxColumn("Type", options=["Expense", "Income"], required=True, width="small"),
                 "category": st.column_config.SelectboxColumn("Category", options=ui.ALL_TRANSACTION_CATEGORIES, required=True),
                 "description": st.column_config.TextColumn("Description"),
@@ -325,7 +338,7 @@ def _render_ledger(current_user, user_family_id, view_mode: str, selected_fy: st
         st.dataframe(
             disp,
             column_config={
-                "expense_date": st.column_config.DateColumn("Date"),
+                "expense_date": st.column_config.DateColumn("Date", format="DD MMM YYYY"),
                 "transaction_type": st.column_config.TextColumn("Type"),
                 "category": st.column_config.TextColumn("Category"),
                 "description": st.column_config.TextColumn("Description"),
@@ -432,7 +445,9 @@ def _render_import(current_user, user_family_id, view_mode: str) -> None:
                                     df_p = df_p[~df_p["category"].str.contains("Refund", case=False, na=False)]
                                     if not df_p.empty:
                                         df_p["amount"] = pd.to_numeric(df_p["amount"], errors="coerce").fillna(0.0)
-                                        df_p["date"] = pd.to_datetime(df_p["date"], errors="coerce").dt.strftime("%Y-%m-%d").fillna(str(datetime.date.today()))
+                                        df_p["date"] = df_p["date"].apply(
+                                            lambda v: normalize_indian_date_str(v, fallback=str(datetime.date.today()))
+                                        )
                                         df_p["_source_file"] = uf.name
                                         df_p = _detect_and_flag_duplicates(df_p, current_user["username"], view_mode, user_family_id)
                                         all_frames.append(df_p)
@@ -475,14 +490,17 @@ def _render_import(current_user, user_family_id, view_mode: str) -> None:
         st.markdown("---")
         st.markdown("#### 🔍 Step 2: Review & Confirm Extracted Transactions")
         st.info("Duplicates are unchecked automatically. Adjust categories or amounts, then click **Confirm & Save**.")
+        _rev_df = st.session_state["parsed_statement_df"].copy()
+        if "date" in _rev_df.columns:
+            _rev_df["date"] = _rev_df["date"].apply(parse_indian_date)
         edited_df = st.data_editor(
-            st.session_state["parsed_statement_df"],
+            _rev_df,
             num_rows="dynamic",
             column_config={
                 "import": st.column_config.CheckboxColumn("Import?", default=True),
                 "duplicate_warning": st.column_config.CheckboxColumn("Duplicate?", disabled=True),
                 "_source_file": st.column_config.TextColumn("Source", disabled=True),
-                "date": st.column_config.TextColumn("Date (YYYY-MM-DD)"),
+                "date": st.column_config.DateColumn("Date (DD/MM/YYYY)", format="DD/MM/YYYY"),
                 "description": st.column_config.TextColumn("Description"),
                 "amount": st.column_config.NumberColumn("Amount (₹)", required=True),
                 "transaction_type": st.column_config.SelectboxColumn("Type", options=["Expense", "Income"], required=True),
@@ -575,7 +593,7 @@ def _render_cleanup(current_user, user_family_id, view_mode: str, selected_fy: s
                 column_config={
                     "Delete": st.column_config.CheckboxColumn("🗑️ Delete?"),
                     "id": st.column_config.NumberColumn("ID", disabled=True),
-                    "expense_date": st.column_config.DateColumn("Date", disabled=True),
+                    "expense_date": st.column_config.DateColumn("Date", format="DD MMM YYYY", disabled=True),
                     "category": st.column_config.TextColumn("Category", disabled=True),
                     "description": st.column_config.TextColumn("Description", disabled=True),
                     "amount": st.column_config.NumberColumn("Amount", format="₹ %.2f", disabled=True),

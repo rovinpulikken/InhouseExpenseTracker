@@ -84,22 +84,8 @@ def _name_similarity(a: str, b: str) -> float:
 
 
 def _safe_date(val: Any) -> Optional[datetime.date]:
-    if val is None or (isinstance(val, float) and pd.isna(val)):
-        return None
-    if isinstance(val, datetime.datetime):
-        return val.date()
-    if isinstance(val, datetime.date):
-        return val
-    s = str(val).strip()
-    if not s:
-        return None
-    try:
-        dt = pd.to_datetime(s, errors="coerce")
-        if pd.notna(dt):
-            return dt.date()
-    except Exception:
-        pass
-    return None
+    from config import parse_indian_date
+    return parse_indian_date(val)
 
 
 def _match_holding(

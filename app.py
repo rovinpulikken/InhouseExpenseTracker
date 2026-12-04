@@ -17,6 +17,10 @@ if repo_root not in sys.path:
 import importlib
 import streamlit as st
 
+import config
+if not hasattr(config, "parse_indian_date"):
+    importlib.reload(config)
+
 import database
 if (
     not hasattr(database, "get_beta_user_count")

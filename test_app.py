@@ -1887,6 +1887,88 @@ def test_biometric_oidc_auth_and_linking():
     print("✅ Biometric / Passkey OIDC login, auto-linking & household provisioning test passed.")
 
 
+def test_indian_dmy_date_parsing_and_transactions():
+    import io
+    import datetime as _dt
+    from config import parse_indian_date, normalize_indian_date_str
+    import reconciliation_engine
+    from views.transactions import _import_from_excel_or_csv
+    from database import insert_expenses, get_expenses_df, update_expenses_df
+
+    init_db()
+
+    # 1. Exact regression case: Oct 12 2026 must NEVER flip to Dec 10 2026
+    expected = _dt.date(2026, 10, 12)
+    for sample in (
+        "12/10/2026",
+        "12-10-2026",
+        "12.10.2026",
+        "12/10/26",
+        "12-10-26",
+        "2026-10-12",
+        "2026/10/12",
+        "2026-10-12 09:30:00",
+        "12 Oct 2026",
+        "12-Oct-2026",
+        "12th Oct 2026",
+        "Oct 12, 2026",
+        "12 October 2026",
+    ):
+        got = parse_indian_date(sample)
+        assert got == expected, f"Failed on {sample!r}: expected {expected}, got {got}"
+        assert normalize_indian_date_str(sample) == "2026-10-12"
+
+    # Unambiguous US fallback when day > 12 in second slot (e.g. 10/25/2026)
+    assert parse_indian_date("10/25/2026") == _dt.date(2026, 10, 25)
+    assert parse_indian_date("25/10/2026") == _dt.date(2026, 10, 25)
+    assert parse_indian_date("") is None
+
+    # 2. reconciliation_engine._safe_date uses DD/MM/YYYY
+    assert reconciliation_engine._safe_date("12/10/2026") == expected
+    assert reconciliation_engine._safe_date("2026-10-12") == expected
+
+    # 3. CSV upload with Indian DD/MM/YYYY dates parses 12/10/2026 as Oct 12 2026
+    class _FakeCSV(io.BytesIO):
+        def __init__(self, content: bytes, name: str):
+            super().__init__(content)
+            self.name = name
+
+    csv_bytes = b"Date,Description,Amount,Category\n12/10/2026,Swiggy Lunch,650,Dining & Swiggy/Zomato\n05-10-2026,DMart,2400,Groceries & Provisions\n"
+    df_csv, msg_csv = _import_from_excel_or_csv(_FakeCSV(csv_bytes, "hdfc_oct.csv"))
+    assert df_csv is not None and len(df_csv) == 2, msg_csv
+    assert df_csv["date"].tolist() == ["2026-10-12", "2026-10-05"]
+
+    # 4. DB insert + inline update preserve Oct 12 2026 across DD/MM/YYYY and ISO strings
+    cnt = insert_expenses(
+        [{"date": "12/10/2026", "category": "Dining & Swiggy/Zomato", "description": "Oct 12 Test", "amount": 555.0}],
+        source="DMY Test",
+        username="admin",
+        visibility="Family",
+        family_id=1,
+    )
+    assert cnt == 1
+    df_db = get_expenses_df(fy="FY 2026-27", username="admin", view_mode="All", family_id=1)
+    row = df_db[df_db["description"] == "Oct 12 Test"].iloc[0]
+    assert pd.to_datetime(row["expense_date"]).date() == expected
+
+    # Update using DD/MM/YYYY string '03/11/2026' -> must be Nov 3 2026 (NOT Mar 11 2026)
+    upd_df = pd.DataFrame([{
+        "id": int(row["id"]),
+        "expense_date": "03/11/2026",
+        "category": "Dining & Swiggy/Zomato",
+        "description": "Oct 12 Test",
+        "amount": 555.0,
+        "visibility": "Family",
+        "transaction_type": "Expense",
+    }])
+    assert update_expenses_df(upd_df) == 1
+    df_db2 = get_expenses_df(fy="FY 2026-27", username="admin", view_mode="All", family_id=1)
+    row2 = df_db2[df_db2["id"] == int(row["id"])].iloc[0]
+    assert pd.to_datetime(row2["expense_date"]).date() == _dt.date(2026, 11, 3)
+
+    print("✅ Indian DD/MM/YYYY date parsing & transaction round-trip test passed.")
+
+
 if __name__ == "__main__":
     try:
         test_strict_uploaded_date_enforcement()
@@ -1921,6 +2003,7 @@ if __name__ == "__main__":
         test_auto_pdf_password_resolver()
         test_closed_beta_readiness()
         test_biometric_oidc_auth_and_linking()
+        test_indian_dmy_date_parsing_and_transactions()
         print("🎉 All test suite assertions passed successfully!")
     finally:
         if os.path.exists(database.DB_PATH):

@@ -426,7 +426,7 @@ Each dictionary MUST have the following keys and data types:
     * "trade" — a single BUY, SELL, or SIP allotment / redemption confirmation
     * "dividend" — a dividend or interest credit payout advice
 - "action": (string) One of: "HOLD", "BUY", "SELL", "SIP", "DIVIDEND".
-- "trade_date": (string) Relevant date or statement as-of date in "YYYY-MM-DD" format (empty string if unknown).
+- "trade_date": (string) Relevant date or statement as-of date in "YYYY-MM-DD" format (empty string if unknown). IMPORTANT: Indian financial statements use DD/MM/YYYY or DD-MM-YYYY (Day FIRST, Month SECOND) — e.g. "12/10/2026" is 12 October 2026 -> output "2026-10-12" (NEVER "2026-12-10").
 - "isin": (string) 12-character ISIN code (e.g. "INF879O01027") if present, else "".
 - "folio_number": (string) Folio or account/demat number if present, else "".
 - "amount": (float) Total invested amount / cost / trade value / dividend amount.
@@ -444,6 +444,12 @@ Rules:
     parsed_json = json.loads(raw_text)
     if not isinstance(parsed_json, list):
         raise ValueError("Gemini did not return a valid JSON list.")
+    from config import normalize_indian_date_str
+    for item in parsed_json:
+        if isinstance(item, dict) and item.get("trade_date"):
+            norm = normalize_indian_date_str(item["trade_date"])
+            if norm:
+                item["trade_date"] = norm
     return parsed_json
 
 
@@ -525,7 +531,7 @@ The document may be a PDF, CSV, Excel file, or a PHOTO / SCREENSHOT of a stateme
 If given an image, use OCR to read all visible text and extract the transactions.
 
 Each dictionary MUST have the following keys:
-- "date": (string) Transaction date in "YYYY-MM-DD" format.
+- "date": (string) Transaction date strictly converted to "YYYY-MM-DD" format. CRITICAL INDIAN DATE FORMAT RULE: Indian bank statements, credit card bills, UPI screenshots, and receipts use DD/MM/YYYY or DD-MM-YYYY (DAY FIRST, MONTH SECOND). For example, "12/10/2026" or "12-10-26" means 12 October 2026 -> output "2026-10-12" (NOT "2026-12-10"). Always check the statement period/header dates if shown to confirm DD/MM/YYYY order.
 - "description": (string) Cleaned transaction description. Keep the merchant name, remove transaction IDs.
 - "amount": (float) The transaction amount as a positive number.
 - "transaction_type": (string) MUST be either "Expense" or "Income".
@@ -556,12 +562,17 @@ CRITICAL RULES — read carefully:
         'card payment', 'outstanding payment', 'min amt due', 'minimum due',
         'total amount due', 'amount due',
     )
+    from config import normalize_indian_date_str
     filtered = []
     for row in parsed_json:
         desc = str(row.get('description', '')).lower().strip()
         # Drop rows whose description matches a known credit card payment pattern
         if any(kw in desc for kw in PAYMENT_KEYWORDS):
             continue
+        if isinstance(row, dict) and row.get("date"):
+            norm_dt = normalize_indian_date_str(row["date"])
+            if norm_dt:
+                row["date"] = norm_dt
         filtered.append(row)
 
     return filtered

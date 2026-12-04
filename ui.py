@@ -843,7 +843,7 @@ def _render_add_tx_body(current_user: Dict[str, Any], user_family_id: Optional[i
                 default_dt = datetime.date(int(y), int(m), 1)
             except Exception:
                 pass
-        tx_date = st.date_input("Date", value=default_dt, key="dlg_tx_date")
+        tx_date = st.date_input("Date (DD/MM/YYYY)", value=default_dt, format="DD/MM/YYYY", key="dlg_tx_date")
     with c2:
         default_vis = "Private" if st.session_state.get("scope", {}).get("view") == "Private" else "Family"
         visibility = st.selectbox(

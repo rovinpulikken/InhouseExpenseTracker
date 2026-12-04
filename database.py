@@ -1533,7 +1533,7 @@ def insert_expenses(
     visibility: str = "Family",
     family_id: int = 1
 ) -> int:
-    from config import get_indian_half_year
+    from config import get_indian_half_year, parse_indian_date
     conn = get_connection()
     cursor = conn.cursor()
     user_clean = username.strip().lower()
@@ -1545,12 +1545,8 @@ def insert_expenses(
         if raw_date is None or pd.isna(raw_date) or str(raw_date).strip() == "":
             continue
 
-        try:
-            if isinstance(raw_date, (datetime.date, datetime.datetime)):
-                dt = raw_date.date() if isinstance(raw_date, datetime.datetime) else raw_date
-            else:
-                dt = pd.to_datetime(str(raw_date), dayfirst=True, format="mixed").date()
-        except Exception:
+        dt = parse_indian_date(raw_date)
+        if dt is None:
             continue
 
         fy = get_indian_fy(dt)
@@ -2052,12 +2048,9 @@ def update_expenses_df(updated_df: pd.DataFrame) -> int:
         if raw_date is None or pd.isna(raw_date):
             continue
             
-        try:
-            if isinstance(raw_date, (datetime.date, datetime.datetime)):
-                dt = raw_date.date() if isinstance(raw_date, datetime.datetime) else raw_date
-            else:
-                dt = pd.to_datetime(str(raw_date), dayfirst=True, format="mixed").date()
-        except Exception:
+        from config import parse_indian_date
+        dt = parse_indian_date(raw_date)
+        if dt is None:
             continue
             
         fy = get_indian_fy(dt)

@@ -1,5 +1,17 @@
 # Release Notes
 
+## v1.23.4 (2026-12-04)
+### Fixed — Indian `DD/MM/YYYY` Date Parsing & Display Across Transactions (No More Day/Month Swaps)
+- **Root Cause:** Multiple import/reconciliation paths (`views/transactions.py` AI import, `_import_from_excel_or_csv`, `reconciliation_engine._safe_date`) parsed numeric dates with pandas' US `MM/DD/YYYY` default (`dayfirst=False`), and Gemini statement prompts did not explicitly enforce Indian `DD/MM/YYYY` order — causing dates like `12/10/2026` (12 Oct 2026) to flip to `2026-12-10` (10 Dec 2026). Additionally, `DateColumn` and `st.date_input` used default US/ISO formatting.
+- **Centralized Unambiguous Date Parser (`config.py`, `app.py`, `database.py`, `reconciliation_engine.py`):**
+  - Added `parse_indian_date()` and `normalize_indian_date_str()` in `config.py`: parses ISO `YYYY-MM-DD` strictly as Year-Month-Day (preventing pandas `dayfirst=True` flips on ISO strings), parses numeric `DD/MM/YYYY`, `DD-MM-YYYY`, `DD.MM.YYYY`, and `DD/MM/YY` strictly as Day-Month-Year, and supports named-month formats (`12 Oct 2026`, `Oct 12, 2026`).
+  - Routed `database.insert_expenses`, `database.update_expenses_df`, `reconciliation_engine._safe_date`, and `app.py` hot-reload guard through `parse_indian_date()`.
+- **Transactions Import, AI Prompts & UI Display (`views/transactions.py`, `statement_parser.py`, `ui.py`, `views/admin.py`):**
+  - Added explicit Indian `DD/MM/YYYY` date-order rules + post-processing normalization to both Gemini expense and investment prompts in `statement_parser.py`.
+  - Normalized dates via `normalize_indian_date_str()` during CSV/Excel and AI statement imports before duplicate detection.
+  - Formatted read-only transaction tables as `DD MMM YYYY` (e.g. `12 Oct 2026`) and interactive `DateColumn` / `st.date_input` pickers as `DD/MM/YYYY`.
+- **Unit Tests (`test_app.py`):** Added `test_indian_dmy_date_parsing_and_transactions` covering 13 date formats, CSV import, DB insert/update round-trips, and reconciliation.
+
 ## v1.23.3 (2026-11-28)
 ### Fixed — `ModuleNotFoundError: No module named 'httpx'` on Streamlit Cloud Biometric Login
 - **Root Cause:** Streamlit Cloud's `streamlit==1.67.0` Starlette OIDC backend (`starlette_auth_routes.py`) loads `authlib.integrations.starlette_client`, which requires `httpx` (not installed automatically by `Authlib` alone).
