@@ -2156,8 +2156,10 @@ def test_email_wealth_analyzer_and_cache():
     q_custom = imap_sync.build_gmail_investment_queries("3y", "all", custom_agencies="Anand Rathi, ICICI")
     assert len(q_custom) == 1 and "rathi.com" in q_custom[0] and "icicidirect" in q_custom[0]
 
-    # Classifier recognizes Anand Rathi (@rathi.com), ICICI Wealth/Pru, Nuvama, 360 ONE, PMS/MLD
+    # Classifier recognizes Anand Rathi (@rathi.com — even casual RM subjects!), ICICI Wealth/Pru, Nuvama, 360 ONE
     assert imap_sync.classify_financial_email("wealth@rathi.com", "Monthly Portfolio Review & MLD Valuation") == "investment"
+    assert imap_sync.classify_financial_email("rm.advisor@rathi.com", "Hi Rovin - updated Oct 2026 sheet") == "investment"
+    assert imap_sync.classify_financial_email("promo@rathi.com", "Webinar: Market Outlook 2026") is None
     assert imap_sync.classify_financial_email("alerts@icicipruamc.com", "Account Statement - Folio 12345") == "investment"
     assert imap_sync.classify_financial_email("rm@icicisecurities.com", "Quarterly Wealth Report & XIRR") == "investment"
     assert imap_sync.classify_financial_email("clientdesk@nuvama.com", "PMS Performance Report Q3") == "investment"

@@ -228,6 +228,21 @@ def classify_financial_email(sender: str, subject: str) -> Optional[str]:
     inv_sender = any(k in s_low for k in INVESTMENT_SENDER_KEYWORDS)
     if inv_subj:
         return "investment"
+
+    # Dedicated wealth agencies / depositories / RTAs: capture non-promo RM emails even with custom subjects
+    dedicated_wealth_domains = (
+        "rathi.com", "anandrathi", "arwealth",
+        "icicidirect", "icicisecurities", "icicipruamc", "iciciwealth",
+        "nuvama.com", "360.one", "iiflwealth", "motilaloswal",
+        "njwealth", "njindiaonline", "dezerv", "camsonline", "kfintech",
+        "nsdl", "cdsl", "mfcentral", "zerodha", "kuvera",
+        "askgroup", "avendus", "waterfield", "lgtwealth", "centrum",
+        "jmfinancial", "plindia", "sharekhan", "geojit", "hdfcsec",
+        "kotaksecurities", "kotakwealth", "axisdirect", "sbisecurities",
+    )
+    if any(dom in s_low for dom in dedicated_wealth_domains):
+        return "investment"
+
     if inv_sender and any(
         k in sub_low
         for k in (
@@ -721,15 +736,15 @@ def build_gmail_investment_queries(
             # Helpful domain aliases for well-known Indian wealth agencies
             low_a = clean_a.lower()
             if "anand" in low_a or "rathi" in low_a:
-                quoted.extend(["rathi.com", "anandrathi", "arwealth"])
+                quoted.extend(["from:rathi.com", "rathi.com", '"Anand Rathi"', "anandrathi", "arwealth"])
             elif "icici" in low_a:
-                quoted.extend(["icicidirect", "icicipru", "icicisecurities", "icicibank"])
+                quoted.extend(["from:icicidirect.com", "from:icicisecurities.com", "from:icicipruamc.com", "icicidirect", "icicipru", "icicisecurities", "icicibank"])
         uniq_q = list(dict.fromkeys(quoted))
         return [_wrap(f"({' OR '.join(uniq_q)})")]
 
     q_wealth_agencies = _wrap(
-        '("Anand Rathi" OR rathi.com OR anandrathi OR arwealth '
-        'OR "ICICI Direct" OR "ICICI Prudential" OR "ICICI Securities" OR "ICICI Wealth" OR icicipru OR icicidirect '
+        '(from:rathi.com OR "Anand Rathi" OR anandrathi OR arwealth '
+        'OR from:icicidirect.com OR from:icicisecurities.com OR from:icicipruamc.com OR "ICICI Direct" OR "ICICI Prudential" OR "ICICI Securities" OR "ICICI Wealth" '
         'OR "Motilal Oswal" OR Nuvama OR Edelweiss OR "360 ONE" OR IIFL OR "Kotak Wealth" OR "Kotak Securities" '
         'OR "HDFC Securities" OR "Axis Direct" OR "SBI Securities" OR "JM Financial" OR Centrum OR Avendus '
         'OR "NJ Wealth" OR FundsIndia OR Scripbox OR Dezerv OR Sharekhan OR Geojit OR "Prabhudas Lilladher" '

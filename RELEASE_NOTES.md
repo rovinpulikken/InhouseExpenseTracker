@@ -1,5 +1,11 @@
 # Release Notes
 
+## v1.25.4 (2026-12-12)
+### Improved — Dedicated `from:rathi.com` & Relationship Manager Email Capture
+- **Guaranteed `@rathi.com` & Wealth Agency Capture (`imap_sync.py`):**
+  - Added explicit `from:rathi.com` (and `from:icicidirect.com`, `from:icicisecurities.com`, `from:icicipruamc.com`) in Gmail server-side `X-GM-RAW` queries.
+  - Updated `classify_financial_email()` so any non-promotional email from dedicated wealth agencies (`rathi.com`, `icicidirect`, `icicisecurities`, `nuvama.com`, `360.one`, `motilaloswal`, `njwealth`, `dezerv`, `camsonline`, `kfintech`, `nsdl`, `cdsl`, etc.) is captured even when Relationship Managers use casual/custom subject lines (e.g., *"Hi — updated sheet"*), while still filtering out webinar/newsletter/NFO promos.
+
 ## v1.25.3 (2026-12-12)
 ### Added — Expanded Wealth Agency Coverage (Anand Rathi, ICICI Wealth/Securities/Pru, Nuvama, 360 ONE, PMS/AIF/MLD) & Agency Filter
 - **Wealth Agency Sender & Subject Coverage (`imap_sync.py`):**
