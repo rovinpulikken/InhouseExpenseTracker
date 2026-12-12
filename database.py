@@ -837,6 +837,21 @@ def _run_db_migrations(cursor):
         )
     """)
 
+    # 5a3. Cached Email Wealth Timeline & Growth Reports (per user)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS email_wealth_reports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL,
+            family_id INTEGER DEFAULT 1,
+            period_key TEXT DEFAULT '1y',
+            focus_scope TEXT DEFAULT 'all',
+            report_json TEXT NOT NULL,
+            emails_scanned INTEGER DEFAULT 0,
+            items_found INTEGER DEFAULT 0,
+            generated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
     # 5b. Email Sync Log Table (prevents re-scanning already-reconciled emails)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS email_sync_log (
@@ -4352,5 +4367,102 @@ def mark_user_alert_email_sent(username: str) -> bool:
         return True
     except Exception:
         return False
+    finally:
+        conn.close()
+
+
+# ----------------------------------------------------
+# CACHED EMAIL WEALTH TIMELINE & GROWTH REPORTS
+# ----------------------------------------------------
+def save_email_wealth_report(
+    username: str,
+    family_id: int,
+    period_key: str,
+    focus_scope: str,
+    report_dict: Dict[str, Any],
+    emails_scanned: int = 0,
+    items_found: int = 0,
+) -> bool:
+    """Persist the latest Gmail Email Wealth Summary report JSON so revisiting the tab loads instantly."""
+    import json
+
+    if not username or not isinstance(report_dict, dict):
+        return False
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        payload = json.dumps(report_dict, default=str)
+        u_clean = username.strip().lower()
+        cursor.execute(
+            """
+            INSERT INTO email_wealth_reports
+                (username, family_id, period_key, focus_scope, report_json, emails_scanned, items_found, generated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            """,
+            (
+                u_clean,
+                int(family_id or 1),
+                str(period_key or "1y"),
+                str(focus_scope or "all"),
+                payload,
+                int(emails_scanned or 0),
+                int(items_found or 0),
+            ),
+        )
+        # Keep only the 5 most recent reports per user to stay lightweight
+        cursor.execute(
+            """
+            DELETE FROM email_wealth_reports
+            WHERE LOWER(username) = ?
+              AND id NOT IN (
+                  SELECT id FROM email_wealth_reports
+                  WHERE LOWER(username) = ?
+                  ORDER BY id DESC LIMIT 5
+              )
+            """,
+            (u_clean, u_clean),
+        )
+        conn.commit()
+        return True
+    except Exception as e:
+        print(f"save_email_wealth_report error: {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def get_latest_email_wealth_report(username: str) -> Optional[Dict[str, Any]]:
+    """Retrieve the most recent cached Email Wealth Summary report for a user."""
+    import json
+
+    if not username:
+        return None
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            """
+            SELECT period_key, focus_scope, report_json, emails_scanned, items_found, generated_at
+            FROM email_wealth_reports
+            WHERE LOWER(username) = ?
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (username.strip().lower(),),
+        )
+        row = cursor.fetchone()
+        if not row:
+            return None
+        parsed = json.loads(row[2]) if row[2] else {}
+        if isinstance(parsed, dict):
+            parsed.setdefault("period_key", row[0])
+            parsed.setdefault("focus_scope", row[1])
+            parsed.setdefault("emails_scanned", int(row[3] or 0))
+            parsed.setdefault("items_found", int(row[4] or 0))
+            parsed["generated_at"] = str(row[5] or "")
+        return parsed
+    except Exception as e:
+        print(f"get_latest_email_wealth_report error: {e}")
+        return None
     finally:
         conn.close()

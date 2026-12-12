@@ -2133,6 +2133,82 @@ def test_live_price_cron_sync_and_alerts():
     print("✅ Live price cron sync (AMFI ISIN + NSE yfinance + user cadence + deduplicated alert emails) test passed.")
 
 
+def test_email_wealth_analyzer_and_cache():
+    import datetime as _dt
+    import email_wealth_analyzer as ewa
+    import imap_sync
+    from database import (
+        create_user,
+        get_latest_email_wealth_report,
+        save_email_wealth_report,
+    )
+
+    init_db()
+
+    # 1. Server-side Gmail X-GM-RAW query builder across periods & scopes
+    q_3y = imap_sync.build_gmail_investment_query("3y", "all")
+    assert "newer_than:3y" in q_3y and "CAMS" in q_3y and "Zerodha" in q_3y
+    q_mf = imap_sync.build_gmail_investment_query("5y", "mf_cas")
+    assert "newer_than:5y" in q_mf and "KFintech" in q_mf
+    q_all = imap_sync.build_gmail_investment_query("all", "dividends_bonds")
+    assert "newer_than:" not in q_all and "dividend" in q_all
+
+    # Evenly spaced historical sampler preserves chronological spread
+    sample_ids = [str(i).encode() for i in range(1, 201)]
+    picked = imap_sync._select_evenly_spaced_ids(sample_ids, 40)
+    assert len(picked) == 40
+    assert picked[-1] == b"200" and picked[0] == b"1"
+
+    # 2. XIRR calculation sanity check (~20% annual growth on 1L -> 1.2L over 1 year)
+    xirr = ewa.compute_xirr([
+        (_dt.date(2025, 12, 1), -100000.0),
+        (_dt.date(2026, 12, 1), 120000.0),
+    ])
+    assert xirr is not None and 19.0 <= xirr <= 21.0, f"Unexpected XIRR: {xirr}"
+
+    # 3. End-to-end multi-year wealth aggregation (SIPs + periodic CAS snapshots + dividends + NSE/Broker dedup)
+    extracted = [
+        {"name_or_symbol": "Parag Parikh Flexi Cap Direct Growth", "type": "Mutual Funds", "platform": "CAMS", "record_kind": "trade", "action": "SIP", "trade_date": "2024-06-10", "isin": "INF879O01027", "amount": 50000.0, "units": 700.0},
+        {"name_or_symbol": "Parag Parikh Flexi Cap Direct Growth", "type": "Mutual Funds", "platform": "CAMS", "record_kind": "trade", "action": "SIP", "trade_date": "2025-06-10", "isin": "INF879O01027", "amount": 50000.0, "units": 625.0},
+        {"name_or_symbol": "Parag Parikh Flexi Cap Direct Growth", "type": "Mutual Funds", "platform": "CAMS", "record_kind": "snapshot", "action": "HOLD", "trade_date": "2025-12-01", "isin": "INF879O01027", "amount": 100000.0, "current_value": 118000.0, "units": 1325.0},
+        {"name_or_symbol": "Parag Parikh Flexi Cap Direct Growth", "type": "Mutual Funds", "platform": "CAMS", "record_kind": "snapshot", "action": "HOLD", "trade_date": "2026-12-01", "isin": "INF879O01027", "amount": 100000.0, "current_value": 138000.0, "units": 1325.0},
+        # Exchange + Broker duplicate trade on same day -> must deduplicate!
+        {"name_or_symbol": "TCS", "type": "Equity", "platform": "NSE", "record_kind": "trade", "action": "BUY", "trade_date": "2025-08-15", "amount": 40000.0, "units": 10.0},
+        {"name_or_symbol": "TCS Ltd", "type": "Equity", "platform": "Zerodha", "record_kind": "trade", "action": "BUY", "trade_date": "2025-08-15", "isin": "INE467B01029", "amount": 40000.0, "units": 10.0},
+        # Dividend payout
+        {"name_or_symbol": "TCS Ltd", "type": "Equity", "platform": "Zerodha", "record_kind": "dividend", "action": "DIVIDEND", "trade_date": "2026-02-20", "isin": "INE467B01029", "amount": 2500.0},
+    ]
+
+    report = ewa.build_email_wealth_summary(
+        extracted,
+        period_key="3y",
+        period_label="Last 3 Years",
+        focus_scope="All Investments",
+        emails_scanned=24,
+        auto_unlocked_pdfs=4,
+    )
+    k = report["kpis"]
+    assert k["total_invested"] == 140000.0, k
+    assert k["latest_value"] == 178000.0, k
+    assert k["net_growth"] == 38000.0, k
+    assert k["total_dividends"] == 2500.0, k
+    assert k["sip_count"] == 2, k
+    assert k["xirr_pct"] is not None and k["xirr_pct"] > 0
+    assert len(report["timeline"]) >= 4
+    assert len(report["fy_summary"]) >= 2
+    assert "Parag Parikh Flexi Cap" in report["narrative"]
+
+    # 4. DB persistence round-trip for cached Email Wealth report
+    create_user("ew_tester", "pass1234", "EW Tester", role="Member", family_id=1)
+    assert save_email_wealth_report("ew_tester", 1, "3y", "all", report, emails_scanned=24, items_found=report["items_found"]) is True
+    loaded = get_latest_email_wealth_report("ew_tester")
+    assert loaded is not None
+    assert loaded["kpis"]["latest_value"] == 178000.0
+    assert loaded["emails_scanned"] == 24
+
+    print("✅ Email Wealth multi-year Gmail analyzer, XIRR & Turso report cache test passed.")
+
+
 if __name__ == "__main__":
     try:
         test_strict_uploaded_date_enforcement()
@@ -2169,6 +2245,7 @@ if __name__ == "__main__":
         test_biometric_oidc_auth_and_linking()
         test_indian_dmy_date_parsing_and_transactions()
         test_live_price_cron_sync_and_alerts()
+        test_email_wealth_analyzer_and_cache()
         print("🎉 All test suite assertions passed successfully!")
     finally:
         if os.path.exists(database.DB_PATH):

@@ -342,13 +342,15 @@ def render() -> None:
 
     st.markdown("<div style='height:4px;'></div>", unsafe_allow_html=True)
 
-    sub_opts = ["💼 Holdings", "🥧 Allocation", "🧭 Advisor", "🎯 SIP Planner"]
+    sub_opts = ["💼 Holdings", "📩 Email Wealth", "🥧 Allocation", "🧭 Advisor", "🎯 SIP Planner"]
     default_sub = ui.consume_target_sub("portfolio", sub_opts, sub_opts[0])
     active_sub = ui.segmented_pills("Portfolio View", sub_opts, key="port_sub_nav", default=default_sub)
     st.markdown("<div style='height:6px;'></div>", unsafe_allow_html=True)
 
     if active_sub == "💼 Holdings":
         _render_holdings(inv_df, current_user, user_family_id, view_mode)
+    elif active_sub == "📩 Email Wealth":
+        _render_email_wealth(inv_df, current_user, user_family_id)
     elif active_sub == "🥧 Allocation":
         _render_allocation(inv_df, tot_portfolio, current_user)
     elif active_sub == "🧭 Advisor":
@@ -865,4 +867,314 @@ def _render_sip_planner(inv_df: pd.DataFrame, tot_portfolio: float, current_user
         st.info(advice.get("summary", ""))
         for b in advice.get("key_takeaways", []):
             st.markdown(f"- {b}")
+
+
+def _render_email_wealth(inv_df: pd.DataFrame, current_user, user_family_id) -> None:
+    """
+    Gmail Multi-Year Investment Scanner & Growth Summary (Gemini-in-Gmail style):
+      - Scans [Gmail]/All Mail via server-side X-GM-RAW for CAMS/KFintech CAS, NSDL/CDSL,
+        AMC SIPs, broker contract notes, dividends, bonds & EPF/NPS
+      - Auto-unlocks encrypted PDFs 100% locally in memory
+      - Summarizes Total Invested, Latest Valuation, Net Growth, XIRR, Monthly Growth Chart,
+        FY Contributions, Holding/Platform Rollups & 1-click Sync to Portfolio
+    """
+    import importlib
+    import plotly.graph_objects as go
+    import database as _db
+    import email_sync_ui
+    import email_wealth_analyzer as ewa
+    import imap_sync
+    import reconciliation_engine
+
+    if not hasattr(imap_sync, "fetch_historical_investment_emails"):
+        importlib.reload(imap_sync)
+
+    st.markdown("#### 📩 Gmail Investment Summary & Growth Over Time")
+    st.caption(
+        "Scan your Gmail across **Inbox, Archived & Labels** for CAMS/KFintech CAS, NSDL/CDSL statements, "
+        "AMC SIPs, broker trade confirmations, and dividends — then visualize your total investment & wealth growth."
+    )
+
+    imap_ready = email_sync_ui.is_imap_configured(current_user)
+    if not imap_ready:
+        with st.container(border=True):
+            st.info(
+                "🔐 **Connect Gmail IMAP once** to unlock multi-year investment scanning and AI wealth summaries. "
+                "Your App Password is encrypted at rest and PDFs are unlocked **100% locally**."
+            )
+            if st.button("⚙️ Configure Gmail IMAP in Settings", type="primary", key="ew_cfg_imap_btn"):
+                ui.navigate_to("settings", sub_tab="🔌 Integrations")
+    else:
+        period_keys = list(imap_sync.HISTORICAL_PERIOD_LABELS.keys())
+        focus_keys = list(imap_sync.HISTORICAL_FOCUS_LABELS.keys())
+        sc1, sc2, sc3 = st.columns([1.4, 1.6, 1.3], vertical_alignment="bottom")
+        with sc1:
+            sel_period = st.selectbox(
+                "Time Period",
+                options=period_keys,
+                index=period_keys.index("1y"),
+                format_func=lambda k: imap_sync.HISTORICAL_PERIOD_LABELS[k],
+                key="ew_period_sel",
+            )
+        with sc2:
+            sel_focus = st.selectbox(
+                "Investment Scope",
+                options=focus_keys,
+                index=0,
+                format_func=lambda k: imap_sync.HISTORICAL_FOCUS_LABELS[k],
+                key="ew_focus_sel",
+            )
+        with sc3:
+            scan_clicked = st.button("🔍 Scan Gmail & Summarize", type="primary", use_container_width=True, key="ew_scan_btn")
+
+        if scan_clicked:
+            api_key = data_layer.get_gemini_api_key(current_user)
+            if not api_key:
+                st.error("⚠️ A Gemini API Key is required to parse investment emails & PDFs. Configure it in **Settings → Integrations**.")
+            else:
+                ok_q, q_msg = data_layer.consume_ai_quota(current_user, action_type="email_wealth_scan")
+                if not ok_q:
+                    st.error(q_msg)
+                else:
+                    data_layer.log_event(current_user, "email_wealth_scan", page_name="portfolio")
+                    with st.spinner(f"Scanning Gmail ({imap_sync.HISTORICAL_PERIOD_LABELS[sel_period]}) & analyzing wealth growth..."):
+                        try:
+                            fetched = imap_sync.fetch_historical_investment_emails(
+                                imap_username=current_user.get("imap_email", ""),
+                                imap_password=current_user.get("imap_app_password", ""),
+                                period_key=sel_period,
+                                focus_scope=sel_focus,
+                                max_emails=55,
+                            )
+                            emails_list = fetched.get("emails", [])
+                            if not emails_list:
+                                st.warning(
+                                    f"No investment emails found in Gmail for **{imap_sync.HISTORICAL_PERIOD_LABELS[sel_period]}** "
+                                    f"(inspected {fetched.get('scanned_headers', 0)} headers). Try selecting **3 Years** or **All Time**."
+                                )
+                            else:
+                                parsed = imap_sync.parse_financial_emails(
+                                    emails_list,
+                                    api_key=api_key,
+                                    pdf_password=current_user.get("pdf_password", ""),
+                                    cas_pdf_password=current_user.get("cas_pdf_password", ""),
+                                    user_profile=current_user,
+                                )
+                                report = ewa.build_email_wealth_summary(
+                                    extracted_items=parsed.get("investments", []),
+                                    period_key=sel_period,
+                                    period_label=imap_sync.HISTORICAL_PERIOD_LABELS[sel_period],
+                                    focus_scope=imap_sync.HISTORICAL_FOCUS_LABELS[sel_focus],
+                                    emails_scanned=len(emails_list),
+                                    auto_unlocked_pdfs=len(parsed.get("auto_unlocked_pdfs", [])),
+                                    locked_pdfs=parsed.get("locked_pdfs", []),
+                                    warnings=parsed.get("warnings", []),
+                                )
+                                report["narrative"] = ewa.generate_ai_wealth_narrative(report, api_key=api_key)
+                                st.session_state["_email_wealth_report"] = report
+                                if hasattr(_db, "save_email_wealth_report"):
+                                    _db.save_email_wealth_report(
+                                        username=current_user["username"],
+                                        family_id=user_family_id or 1,
+                                        period_key=sel_period,
+                                        focus_scope=sel_focus,
+                                        report_dict=report,
+                                        emails_scanned=len(emails_list),
+                                        items_found=report.get("items_found", 0),
+                                    )
+                                st.toast(f"✅ Summarized {report.get('items_found', 0)} investment event(s) from {len(emails_list)} email(s)!")
+                                st.rerun()
+                        except Exception as ex:
+                            st.error(f"❌ Gmail Wealth Scan failed: {ex}")
+
+    # Load from session cache or latest persisted Turso report
+    report = st.session_state.get("_email_wealth_report")
+    if report is None and hasattr(_db, "get_latest_email_wealth_report"):
+        report = _db.get_latest_email_wealth_report(current_user["username"])
+        if report:
+            st.session_state["_email_wealth_report"] = report
+
+    if not report:
+        st.caption("💡 Click **🔍 Scan Gmail & Summarize** above to build your investment growth timeline from Gmail.")
+        return
+
+    k = report.get("kpis", {})
+    tot_inv = float(k.get("total_invested") or 0.0)
+    lat_val = float(k.get("latest_value") or 0.0)
+    net_g = float(k.get("net_growth") or 0.0)
+    g_pct = float(k.get("growth_pct") or 0.0)
+    xirr = k.get("xirr_pct")
+    tot_div = float(k.get("total_dividends") or 0.0)
+    g_color = "#34d399" if net_g >= 0 else "#f87171"
+
+    st.caption(
+        f"Showing cached summary for **{report.get('period_label', 'Last 1 Year')}** · "
+        f"Scanned **{report.get('emails_scanned', 0)}** email(s) · "
+        f"**{report.get('items_found', 0)}** event(s)"
+        + (f" · 🔓 **{report.get('auto_unlocked_pdfs', 0)}** PDF(s) unlocked locally" if report.get("auto_unlocked_pdfs") else "")
+        + (f" · Updated {report.get('generated_at', '')}" if report.get("generated_at") else "")
+    )
+
+    ui.render_kpi_grid(
+        [
+            {"label": "Total Invested (Email)", "value": format_inr_short(tot_inv), "sub": f"{k.get('unique_holdings', 0)} holding(s) · {k.get('unique_platforms', 0)} platform(s)", "color": "#f8fafc"},
+            {"label": "Latest Valuation", "value": format_inr_short(lat_val), "sub": format_inr(lat_val), "color": "#38bdf8", "accent": "#38bdf8"},
+            {
+                "label": "Net Wealth Growth",
+                "value": f"{'+' if net_g >= 0 else ''}{format_inr_short(net_g)}",
+                "sub": f"{g_pct:+.1f}%" + (f" · {xirr:+.1f}% XIRR" if xirr is not None else ""),
+                "color": g_color,
+                "accent": g_color,
+            },
+            {"label": "Dividends & Payouts", "value": format_inr_short(tot_div), "sub": f"{k.get('sip_count', 0)} SIP(s) detected", "color": "#fbbf24"},
+        ],
+        cols=4,
+    )
+
+    # ✨ Executive Narrative Card (Gemini-in-Gmail style)
+    if report.get("narrative"):
+        with st.container(border=True):
+            st.markdown("##### ✨ Executive Wealth Summary (from Gmail)")
+            st.markdown(report["narrative"])
+
+    # Growth Over Time + FY Contribution Charts
+    timeline = report.get("timeline") or []
+    fy_rows = report.get("fy_summary") or []
+    if timeline or fy_rows:
+        ch1, ch2 = st.columns([1.45, 1.0])
+        with ch1:
+            if timeline:
+                tl_df = pd.DataFrame(timeline)
+                fig = go.Figure()
+                fig.add_trace(go.Scatter(
+                    x=tl_df["label"], y=tl_df["cumulative_invested"],
+                    mode="lines+markers", name="Cumulative Invested",
+                    line=dict(color="#94a3b8", width=2, dash="dash"),
+                ))
+                fig.add_trace(go.Scatter(
+                    x=tl_df["label"], y=tl_df["portfolio_value"],
+                    mode="lines+markers", name="Portfolio Value",
+                    line=dict(color="#10b981", width=3),
+                    fill="tonexty", fillcolor="rgba(16,185,129,0.14)",
+                ))
+                fig.update_layout(
+                    title="📈 Investment Growth Over Time",
+                    template="plotly_dark",
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    height=290,
+                    margin=dict(l=8, r=8, t=36, b=8),
+                    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                    yaxis_title="₹",
+                )
+                st.plotly_chart(fig, use_container_width=True)
+        with ch2:
+            if fy_rows:
+                fy_df = pd.DataFrame(fy_rows)
+                fig_fy = px.bar(
+                    fy_df, x="fy", y="invested",
+                    title="📆 Contributions by Financial Year",
+                    template="plotly_dark",
+                    color_discrete_sequence=["#38bdf8"],
+                    labels={"fy": "FY", "invested": "Invested (₹)"},
+                )
+                fig_fy.update_layout(
+                    paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="rgba(0,0,0,0)",
+                    height=290,
+                    margin=dict(l=8, r=8, t=36, b=8),
+                )
+                st.plotly_chart(fig_fy, use_container_width=True)
+
+    # Drill-Down Tables
+    t_hold, t_plat, t_events = st.tabs(["📊 By Scheme / Stock", "🏦 By Platform / AMC", "🕒 Chronological Timeline"])
+    with t_hold:
+        hs = report.get("holdings_summary") or []
+        if hs:
+            st.dataframe(
+                pd.DataFrame(hs)[["name", "asset_type", "platform", "invested", "latest_value", "growth", "growth_pct", "events_count", "first_date", "last_date"]],
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "name": st.column_config.TextColumn("Scheme / Stock"),
+                    "asset_type": st.column_config.TextColumn("Type"),
+                    "platform": st.column_config.TextColumn("Platform"),
+                    "invested": st.column_config.NumberColumn("Invested (₹)", format="₹ %.0f"),
+                    "latest_value": st.column_config.NumberColumn("Latest Val (₹)", format="₹ %.0f"),
+                    "growth": st.column_config.NumberColumn("Growth (₹)", format="₹ %.0f"),
+                    "growth_pct": st.column_config.NumberColumn("Growth %", format="%.1f%%"),
+                    "events_count": st.column_config.NumberColumn("Emails"),
+                    "first_date": st.column_config.TextColumn("First Seen"),
+                    "last_date": st.column_config.TextColumn("Latest"),
+                },
+            )
+        else:
+            st.caption("No holding summaries found.")
+
+    with t_plat:
+        ps = report.get("platform_summary") or []
+        if ps:
+            st.dataframe(
+                pd.DataFrame(ps),
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "platform": st.column_config.TextColumn("Platform / AMC"),
+                    "invested": st.column_config.NumberColumn("Invested (₹)", format="₹ %.0f"),
+                    "latest_value": st.column_config.NumberColumn("Latest Val (₹)", format="₹ %.0f"),
+                    "growth": st.column_config.NumberColumn("Growth (₹)", format="₹ %.0f"),
+                    "growth_pct": st.column_config.NumberColumn("Growth %", format="%.1f%%"),
+                    "holdings_count": st.column_config.NumberColumn("Holdings"),
+                },
+            )
+        else:
+            st.caption("No platform summary found.")
+
+    with t_events:
+        evs = report.get("events") or []
+        if evs:
+            st.dataframe(
+                pd.DataFrame(evs),
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "date": st.column_config.TextColumn("Date"),
+                    "action": st.column_config.TextColumn("Action"),
+                    "name": st.column_config.TextColumn("Scheme / Stock"),
+                    "platform": st.column_config.TextColumn("Platform"),
+                    "amount": st.column_config.NumberColumn("Amount (₹)", format="₹ %.0f"),
+                    "current_value": st.column_config.NumberColumn("Value (₹)", format="₹ %.0f"),
+                    "units": st.column_config.NumberColumn("Units", format="%.3f"),
+                    "source": st.column_config.TextColumn("Email / Attachment"),
+                },
+            )
+        else:
+            st.caption("No chronological events found.")
+
+    # 1-Click Sync Missing / Updated Holdings to Live Portfolio
+    raw_items = report.get("raw_items") or []
+    if raw_items:
+        st.markdown("---")
+        sy1, sy2 = st.columns([2.2, 1.2], vertical_alignment="center")
+        with sy1:
+            st.caption("Want to reflect these email-discovered holdings in your live **💼 Holdings** tab without creating duplicates?")
+        with sy2:
+            if st.button("💾 Sync Holdings to Portfolio", type="primary", use_container_width=True, key="ew_sync_to_port_btn"):
+                rec = reconciliation_engine.reconcile_investments(raw_items, inv_df, update_existing_default=True)
+                actions = []
+                for r in rec.get("rows", []):
+                    if r.get("action") == "Update Existing" and r.get("matched_id"):
+                        actions.append({**r, "operation": "update"})
+                    elif r.get("action") == "Add as New":
+                        actions.append({**r, "operation": "insert"})
+                if actions and hasattr(_db, "apply_reconciled_investments"):
+                    res_a = _db.apply_reconciled_investments(
+                        actions, username=current_user["username"], family_id=user_family_id or 1
+                    )
+                    data_layer.invalidate_data_cache()
+                    st.toast(f"✅ Synced to Portfolio: updated {res_a['updated']}, added {res_a['inserted']} holding(s)!")
+                    st.rerun()
+                else:
+                    st.info("✅ Your Portfolio is already 100% up to date with these email holdings!")
+
 

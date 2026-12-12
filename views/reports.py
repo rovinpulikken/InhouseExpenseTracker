@@ -144,6 +144,8 @@ def _render_statements(current_user, user_family_id, view_mode: str, selected_fy
                     "html": reports_engine.generate_portfolio_statement_html(inv_df, user_label=user_label),
                     "xlsx": reports_engine.generate_portfolio_statement_excel(inv_df),
                 }
+            if st.button("📩 Open Gmail Investment Summary", use_container_width=True, key="rep_goto_email_wealth"):
+                ui.navigate_to("portfolio", sub_tab="📩 Email Wealth")
             pc = st.session_state.get("_rep_port_cache")
             if pc:
                 today_s = datetime.date.today().strftime("%Y%m%d")

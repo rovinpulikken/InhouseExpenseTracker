@@ -27,6 +27,7 @@ if (
     or not hasattr(database, "delete_user_account_and_data")
     or not hasattr(database, "get_user_by_oidc_sub_or_email")
     or not hasattr(database, "get_user_price_sync_prefs")
+    or not hasattr(database, "save_email_wealth_report")
 ):
     importlib.reload(database)
 

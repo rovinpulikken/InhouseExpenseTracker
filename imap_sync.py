@@ -632,6 +632,294 @@ def parse_financial_emails(
 
 
 # ---------------------------------------------------------------------------
+# MULTI-YEAR HISTORICAL GMAIL INVESTMENT SEARCH (SERVER-SIDE X-GM-RAW)
+# ---------------------------------------------------------------------------
+HISTORICAL_PERIOD_DAYS: Dict[str, int] = {
+    "6m": 185,
+    "1y": 366,
+    "3y": 1096,
+    "5y": 1826,
+    "all": 3650,
+}
+
+HISTORICAL_PERIOD_LABELS: Dict[str, str] = {
+    "6m": "Last 6 Months",
+    "1y": "Last 1 Year",
+    "3y": "Last 3 Years",
+    "5y": "Last 5 Years",
+    "all": "All Time (Up to 10 Years)",
+}
+
+HISTORICAL_FOCUS_LABELS: Dict[str, str] = {
+    "all": "All Investments",
+    "mf_cas": "Mutual Funds & CAS",
+    "stocks": "Stocks, Demat & Brokers",
+    "dividends_bonds": "Dividends, Bonds, EPF & NPS",
+}
+
+
+def build_gmail_investment_query(period_key: str = "1y", focus_scope: str = "all") -> str:
+    """
+    Build a fast Gmail server-side `X-GM-RAW` search query covering Indian
+    investment emails across Inbox, Archived, and Labels.
+    """
+    scope = (focus_scope or "all").strip().lower()
+    if scope == "mf_cas":
+        terms = (
+            '(CAMS OR KFintech OR "Consolidated Account Statement" OR eCAS OR "Mutual Fund" '
+            'OR "SIP" OR allotment OR redemption OR NAV OR "Account Statement" OR Coin OR Kuvera OR MFCentral)'
+        )
+    elif scope == "stocks":
+        terms = (
+            '(Zerodha OR Groww OR "ICICI Direct" OR "HDFC Securities" OR Upstox OR "Angel One" '
+            'OR "Kotak Securities" OR Dhan OR Fyers OR NSDL OR CDSL OR "Contract Note" '
+            'OR "Trade Confirmation" OR "NSE" OR "BSE" OR "Demat" OR "Holding Statement")'
+        )
+    elif scope == "dividends_bonds":
+        terms = (
+            '(dividend OR "interest payout" OR "RBI Retail Direct" OR SGB OR "Sovereign Gold" '
+            'OR EPFO OR "Provident Fund" OR NPS OR NSDL OR "Wint Wealth" OR GoldenPi OR "Link Intime" OR MUFG)'
+        )
+    else:
+        terms = (
+            '(CAMS OR KFintech OR NSDL OR CDSL OR "Consolidated Account Statement" OR eCAS '
+            'OR Zerodha OR Groww OR "ICICI Direct" OR "HDFC Securities" OR Upstox OR "Angel One" '
+            'OR Coin OR Kuvera OR MFCentral OR "Contract Note" OR "Trade Confirmation" '
+            'OR "Mutual Fund" OR "SIP" OR allotment OR redemption OR dividend OR EPFO OR NPS OR "RBI Retail Direct")'
+        )
+
+    # Exclude obvious marketing / promotional noise on Gmail's side
+    exclusions = '-"NFO launch" -"webinar" -"refer and earn" -"unsubscribe to stop offers"'
+
+    pk = (period_key or "1y").strip().lower()
+    time_clause = ""
+    if pk == "6m":
+        time_clause = "newer_than:6m"
+    elif pk == "1y":
+        time_clause = "newer_than:1y"
+    elif pk == "3y":
+        time_clause = "newer_than:3y"
+    elif pk == "5y":
+        time_clause = "newer_than:5y"
+
+    return " ".join(part for part in (terms, exclusions, time_clause) if part).strip()
+
+
+def _select_evenly_spaced_ids(email_ids: List[bytes], limit: int) -> List[bytes]:
+    """
+    When a multi-year Gmail search matches more emails than `limit`, keep the
+    most recent emails PLUS an evenly-spaced spread across the entire history
+    so growth-over-time charts reflect the full period.
+    """
+    if len(email_ids) <= limit:
+        return list(email_ids)
+    recent_quota = max(10, limit // 2)
+    hist_quota = max(0, limit - recent_quota)
+    recent_part = email_ids[-recent_quota:]
+    older_pool = email_ids[:-recent_quota]
+    if hist_quota <= 0 or not older_pool:
+        return recent_part
+    if len(older_pool) <= hist_quota:
+        return older_pool + recent_part
+    step = (len(older_pool) - 1) / max(hist_quota - 1, 1)
+    sampled_older = [older_pool[int(round(i * step))] for i in range(hist_quota)]
+    # Preserve chronological order without duplicates
+    seen = set()
+    merged = []
+    for eid in sampled_older + recent_part:
+        if eid not in seen:
+            seen.add(eid)
+            merged.append(eid)
+    return merged
+
+
+def fetch_historical_investment_emails(
+    imap_username: str,
+    imap_password: str,
+    period_key: str = "1y",
+    focus_scope: str = "all",
+    max_emails: int = 55,
+) -> Dict[str, Any]:
+    """
+    Multi-year investment email fetcher powered by Gmail's server-side `X-GM-RAW`
+    search across `[Gmail]/All Mail` (Inbox + Archived + Labels), with graceful
+    fallback to standard IMAP `SINCE` search.
+    """
+    if not imap_username or not imap_password:
+        raise ValueError("IMAP email or app password is not configured in Settings → Integrations.")
+
+    days = HISTORICAL_PERIOD_DAYS.get((period_key or "1y").lower(), 366)
+    gm_query = build_gmail_investment_query(period_key=period_key, focus_scope=focus_scope)
+
+    mail = imaplib.IMAP4_SSL("imap.gmail.com", 993)
+    try:
+        mail.login(imap_username.strip(), imap_password.strip().replace(" ", ""))
+
+        # Prefer '[Gmail]/All Mail' so archived statements & labeled CAS PDFs are included
+        selected_folder = "inbox"
+        for candidate_box in ('"[Gmail]/All Mail"', '"[Google Mail]/All Mail"', "INBOX"):
+            try:
+                st_sel, _ = mail.select(candidate_box, readonly=True)
+                if st_sel == "OK":
+                    selected_folder = candidate_box
+                    break
+            except Exception:
+                continue
+
+        # Fast server-side Gmail search via X-GM-RAW; fallback to standard IMAP SINCE
+        raw_ids: List[bytes] = []
+        used_gm_raw = False
+        try:
+            st_s, msg_nums = mail.search(None, "X-GM-RAW", f'"{gm_query.replace(chr(34), "")}"')
+            if st_s == "OK" and msg_nums and msg_nums[0]:
+                raw_ids = msg_nums[0].split()
+                used_gm_raw = True
+        except Exception:
+            raw_ids = []
+
+        if not raw_ids and not used_gm_raw:
+            date_since = (datetime.date.today() - datetime.timedelta(days=days)).strftime("%d-%b-%Y")
+            st_s, msg_nums = mail.search(None, f"(SINCE {date_since})")
+            if st_s == "OK" and msg_nums and msg_nums[0]:
+                raw_ids = msg_nums[0].split()[-350:]
+
+        total_candidates = len(raw_ids)
+        if not raw_ids:
+            return {
+                "emails": [],
+                "scanned_headers": 0,
+                "total_candidates": 0,
+                "folder": selected_folder,
+                "used_gm_raw": used_gm_raw,
+            }
+
+        # Filter by lightweight headers first, prioritizing CAS / NSDL / CDSL / AMC / Broker emails
+        inspected_pool = _select_evenly_spaced_ids(raw_ids, max(max_emails * 3, 140))
+        matched_meta: List[Dict[str, Any]] = []
+        for e_id in inspected_pool:
+            res, hdr_data = mail.fetch(
+                e_id, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)])"
+            )
+            if res != "OK" or not hdr_data:
+                continue
+            raw_hdr = None
+            for part in hdr_data:
+                if isinstance(part, tuple) and len(part) > 1:
+                    raw_hdr = part[1]
+                    break
+            if not raw_hdr:
+                continue
+
+            hdr_msg = email.message_from_bytes(raw_hdr)
+            sender = _decode_mime_header(hdr_msg.get("From", ""))
+            subject = _decode_mime_header(hdr_msg.get("Subject", ""))
+            kind = classify_financial_email(sender, subject)
+            if kind != "investment":
+                continue
+
+            msg_id = str(hdr_msg.get("Message-ID") or "").strip() or f"imap-hist-{e_id.decode('utf-8', errors='ignore')}"
+            matched_meta.append({
+                "e_id": e_id,
+                "message_id": msg_id,
+                "sender": sender,
+                "subject": subject,
+                "date": str(hdr_msg.get("Date") or ""),
+                "email_kind": "investment",
+            })
+
+        # Keep evenly spaced matched emails across the full period up to max_emails
+        if len(matched_meta) > max_emails:
+            keep_ids = set(_select_evenly_spaced_ids([m["e_id"] for m in matched_meta], max_emails))
+            matched_meta = [m for m in matched_meta if m["e_id"] in keep_ids]
+
+        # Download full payloads for matched investment emails
+        results: List[Dict[str, Any]] = []
+        for meta in matched_meta:
+            res, msg_data = mail.fetch(meta["e_id"], "(BODY.PEEK[])")
+            if res != "OK" or not msg_data:
+                continue
+            raw_body = None
+            for part in msg_data:
+                if isinstance(part, tuple) and len(part) > 1:
+                    raw_body = part[1]
+                    break
+            if not raw_body:
+                continue
+
+            msg = email.message_from_bytes(raw_body)
+            plain_body = ""
+            html_body = ""
+            attachments: List[Dict[str, Any]] = []
+
+            if msg.is_multipart():
+                for part in msg.walk():
+                    ctype = (part.get_content_type() or "").lower()
+                    cdisp = str(part.get("Content-Disposition") or "").lower()
+                    fname = _decode_mime_header(part.get_filename())
+                    fname_low = fname.lower()
+                    is_supported_att = (
+                        any(fname_low.endswith(ext) for ext in SUPPORTED_ATTACHMENT_EXTS)
+                        or ctype in (
+                            "application/pdf",
+                            "text/csv",
+                            "application/vnd.ms-excel",
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        )
+                    )
+                    if is_supported_att:
+                        payload = part.get_payload(decode=True)
+                        if payload:
+                            if not fname:
+                                ext = ".pdf" if "pdf" in ctype else (".csv" if "csv" in ctype else ".xlsx")
+                                fname = f"statement{ext}"
+                            attachments.append({
+                                "filename": fname,
+                                "bytes": payload,
+                                "content_type": ctype,
+                            })
+                    elif ctype == "text/plain" and "attachment" not in cdisp:
+                        payload = part.get_payload(decode=True)
+                        if payload:
+                            plain_body += payload.decode(errors="ignore")
+                    elif ctype == "text/html" and "attachment" not in cdisp and not plain_body:
+                        payload = part.get_payload(decode=True)
+                        if payload:
+                            html_body += payload.decode(errors="ignore")
+            else:
+                payload = msg.get_payload(decode=True)
+                if payload:
+                    if (msg.get_content_type() or "").lower() == "text/html":
+                        html_body = payload.decode(errors="ignore")
+                    else:
+                        plain_body = payload.decode(errors="ignore")
+
+            body_text = plain_body.strip() if plain_body.strip() else _strip_html(html_body)
+            results.append({
+                "message_id": meta["message_id"],
+                "date": meta["date"],
+                "sender": meta["sender"],
+                "subject": meta["subject"],
+                "email_kind": "investment",
+                "body": body_text[:4500],
+                "attachments": attachments,
+                "pdf_attachments": [a for a in attachments if a["filename"].lower().endswith(".pdf")],
+            })
+
+        return {
+            "emails": results,
+            "scanned_headers": len(inspected_pool),
+            "total_candidates": total_candidates,
+            "folder": selected_folder,
+            "used_gm_raw": used_gm_raw,
+        }
+    finally:
+        try:
+            mail.logout()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
 # BACKWARDS-COMPATIBLE WRAPPERS
 # ---------------------------------------------------------------------------
 def fetch_recent_transaction_emails(imap_username, imap_password, days=3):

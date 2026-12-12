@@ -1,5 +1,18 @@
 # Release Notes
 
+## v1.25.0 (2026-12-12)
+### Added — `📈 Portfolio → 📩 Email Wealth` Multi-Year Gmail Investment Scanner & Growth Summary
+- **Fast Multi-Year Gmail Investment Search (`imap_sync.py`):**
+  - Added `build_gmail_investment_query()` and `fetch_historical_investment_emails()` using Gmail's server-side `X-GM-RAW` search across `[Gmail]/All Mail` (Inbox + Archived + Labels) with evenly spaced historical sampling across **6 Months, 1 Year, 3 Years, 5 Years, and All Time** (plus graceful standard IMAP fallback).
+- **Email Wealth Timeline, XIRR & Narrative Engine (`email_wealth_analyzer.py`):**
+  - Added `build_email_wealth_summary()`, Newton-Raphson `compute_xirr()`, and `generate_ai_wealth_narrative()` (with instant deterministic fallback) to aggregate SIPs, buys, redemptions, dividends, and periodic CAS/NSDL/CDSL valuation snapshots into Total Invested, Latest Valuation, Net Growth, XIRR, monthly cumulative invested vs. portfolio value timeline, Indian FY contribution totals, and holding/platform rollups.
+- **Persistent Report Cache (`database.py`, `app.py`):**
+  - Added idempotent `email_wealth_reports` table plus `save_email_wealth_report()` and `get_latest_email_wealth_report()` so cached wealth summaries load immediately on return visits.
+- **Portfolio `📩 Email Wealth` Tab & Reports Shortcut (`views/portfolio.py`, `views/reports.py`):**
+  - Added **`📩 Email Wealth`** as a dedicated pill tab in `📈 Portfolio` featuring 4 Executive KPI cards, Gemini-style Executive Wealth Summary card, Dual-Line Growth Over Time chart, FY Contributions bar chart, By-Scheme / By-Platform / Chronological Timeline drill-downs, and 1-click deduplicated **`💾 Sync Holdings to Portfolio`**.
+  - Added a direct **`📩 Open Gmail Investment Summary`** shortcut button inside `📑 Reports → 📄 Statements`.
+- **Unit Tests (`test_app.py`):** Added `test_email_wealth_analyzer_and_cache` verifying Gmail `X-GM-RAW` queries, historical sampling, XIRR math, NSE-vs-broker trade dedup, multi-year aggregation, and DB cache round-trips.
+
 ## v1.24.0 (2026-12-04)
 ### Added — Automated Live Price Cron Sync (AMFI Mutual Funds + NSE/BSE Stocks) & User-Controlled Alert Emails
 - **Real Market Price Engine (`live_market_tracker.py`):**
