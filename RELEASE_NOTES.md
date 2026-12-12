@@ -1,5 +1,10 @@
 # Release Notes
 
+## v1.25.1 (2026-12-12)
+### Fixed — `NameError: name '_strip_html' is not defined` in Multi-Year Gmail Wealth Scan
+- **Root Cause:** `imap_sync.fetch_historical_investment_emails()` called `_strip_html(html_body)` instead of the module's existing `extract_text_from_html(html_body)` helper when parsing HTML-only investment emails.
+- **Fix (`imap_sync.py`):** Replaced `_strip_html(html_body)` with `extract_text_from_html(html_body)` and verified all name bindings across `imap_sync.py`.
+
 ## v1.25.0 (2026-12-12)
 ### Added — `📈 Portfolio → 📩 Email Wealth` Multi-Year Gmail Investment Scanner & Growth Summary
 - **Fast Multi-Year Gmail Investment Search (`imap_sync.py`):**

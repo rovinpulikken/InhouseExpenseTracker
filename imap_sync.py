@@ -893,7 +893,7 @@ def fetch_historical_investment_emails(
                     else:
                         plain_body = payload.decode(errors="ignore")
 
-            body_text = plain_body.strip() if plain_body.strip() else _strip_html(html_body)
+            body_text = plain_body.strip() if plain_body.strip() else extract_text_from_html(html_body)
             results.append({
                 "message_id": meta["message_id"],
                 "date": meta["date"],
