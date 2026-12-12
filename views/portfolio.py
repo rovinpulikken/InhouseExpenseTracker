@@ -980,6 +980,17 @@ def _render_email_wealth(inv_df: pd.DataFrame, current_user, user_family_id) -> 
                                     warnings=parsed.get("warnings", []),
                                 )
                                 report["narrative"] = ewa.generate_ai_wealth_narrative(report, api_key=api_key)
+                                report["scan_diagnostics"] = {
+                                    "folder": fetched.get("folder", ""),
+                                    "used_gm_raw": bool(fetched.get("used_gm_raw", False)),
+                                    "total_candidates": int(fetched.get("total_candidates", 0)),
+                                    "scanned_headers": int(fetched.get("scanned_headers", 0)),
+                                    "sender_domains": fetched.get("sender_domains", {}),
+                                    "locked_pdfs_meta": [
+                                        {"filename": lp.get("filename", ""), "sender": lp.get("sender", ""), "subject": lp.get("subject", ""), "hint": lp.get("hint", "")}
+                                        for lp in (parsed.get("locked_pdfs") or [])
+                                    ],
+                                }
                                 st.session_state["_email_wealth_report"] = report
                                 if hasattr(_db, "save_email_wealth_report"):
                                     _db.save_email_wealth_report(
@@ -1045,6 +1056,41 @@ def _render_email_wealth(inv_df: pd.DataFrame, current_user, user_family_id) -> 
         with st.container(border=True):
             st.markdown("##### ✨ Executive Wealth Summary (from Gmail)")
             st.markdown(report["narrative"])
+
+    # 🔎 Transparent Scan Diagnostics (Sender Domains, Locked PDFs & Warnings)
+    diag = report.get("scan_diagnostics") or {}
+    warns = report.get("warnings") or []
+    locked_meta = diag.get("locked_pdfs_meta") or []
+    s_doms = diag.get("sender_domains") or {}
+    if s_doms or warns or locked_meta:
+        diag_label = f"🔎 Scan Diagnostics ({len(s_doms)} sender domain(s)"
+        if locked_meta:
+            diag_label += f" · 🔒 {len(locked_meta)} locked PDF(s)"
+        if warns:
+            diag_label += f" · ⚠️ {len(warns)} warning(s)"
+        diag_label += ")"
+        with st.expander(diag_label, expanded=bool(locked_meta)):
+            st.caption(
+                f"Folder: `{diag.get('folder', 'INBOX')}` · "
+                f"Gmail Server Search: `{'Yes' if diag.get('used_gm_raw') else 'RFC-IMAP'}` · "
+                f"Candidates Found: **{diag.get('total_candidates', 0)}** · "
+                f"Headers Inspected: **{diag.get('scanned_headers', 0)}**"
+            )
+            if s_doms:
+                dom_chips = ", ".join(
+                    f"`{d}` ({c})" for d, c in sorted(s_doms.items(), key=lambda x: x[1], reverse=True)
+                )
+                st.markdown(f"**Matched Sender Domains:** {dom_chips}")
+            if locked_meta:
+                st.warning(
+                    "🔒 **Some attached PDFs were password-protected** and could not be auto-unlocked. "
+                    "Add your PAN / DOB / Mobile Last 4 or fallback CAS PDF password under **Settings → Integrations**, then re-scan:"
+                )
+                for lp in locked_meta:
+                    st.caption(f"• **{lp.get('filename')}** from `{lp.get('sender')}` — *{lp.get('subject')}*" + (f" (Hint: {lp.get('hint')})" if lp.get("hint") else ""))
+            if warns:
+                for w in warns[:8]:
+                    st.caption(f"⚠️ {w}")
 
     # Growth Over Time + FY Contribution Charts
     timeline = report.get("timeline") or []

@@ -2147,14 +2147,24 @@ def test_email_wealth_analyzer_and_cache():
 
     # 1. Server-side Gmail X-GM-RAW query builder across periods, scopes & wealth agencies
     q_3y = imap_sync.build_gmail_investment_query("3y", "all")
-    assert "newer_than:3y" in q_3y and "CAMS" in q_3y and "Zerodha" in q_3y
-    assert "Anand Rathi" in q_3y and "rathi.com" in q_3y and "ICICI Prudential" in q_3y and "Nuvama" in q_3y
+    assert "newer_than:3y" in q_3y and "camsonline" in q_3y and "zerodha" in q_3y
+    assert "from:rathi.com" in q_3y and "anandrathi" in q_3y and "from:icicipruamc.com" in q_3y and "nuvama" in q_3y
+    # Ensure X-GM-RAW queries contain zero embedded double quotes (prevents imaplib BAD syntax errors)
+    for gq in imap_sync.build_gmail_investment_queries("3y", "all"):
+        assert '"' not in gq, f"Embedded quote in X-GM-RAW query: {gq}"
     q_mf = imap_sync.build_gmail_investment_query("5y", "mf_cas")
-    assert "newer_than:5y" in q_mf and "KFintech" in q_mf
+    assert "newer_than:5y" in q_mf and "kfintech" in q_mf and "from:rathi.com" in q_mf
     q_all = imap_sync.build_gmail_investment_query("all", "dividends_bonds")
     assert "newer_than:" not in q_all and "dividend" in q_all
-    q_custom = imap_sync.build_gmail_investment_queries("3y", "all", custom_agencies="Anand Rathi, ICICI")
-    assert len(q_custom) == 1 and "rathi.com" in q_custom[0] and "icicidirect" in q_custom[0]
+    q_custom = imap_sync.build_gmail_investment_queries("3y", "all", custom_agencies="rathi.com, ICICI")
+    assert len(q_custom) == 1 and "from:rathi.com" in q_custom[0] and "from:icicidirect.com" in q_custom[0] and '"' not in q_custom[0]
+
+    # Excel workbook conversion helper for Gemini REST API (e.g. Anand Rathi .xlsx reports)
+    import io as _io, statement_parser as _sp
+    _buf = _io.BytesIO()
+    pd.DataFrame([{"Scheme": "Anand Rathi MLD Series 1", "Invested": 500000, "Current Value": 612000}]).to_excel(_buf, index=False, sheet_name="Portfolio")
+    _txt = _sp._convert_excel_bytes_to_text(_buf.getvalue(), "AnandRathi_Portfolio.xlsx").decode("utf-8")
+    assert "Anand Rathi MLD Series 1" in _txt and "612000" in _txt
 
     # Classifier recognizes Anand Rathi (@rathi.com — even casual RM subjects!), ICICI Wealth/Pru, Nuvama, 360 ONE
     assert imap_sync.classify_financial_email("wealth@rathi.com", "Monthly Portfolio Review & MLD Valuation") == "investment"

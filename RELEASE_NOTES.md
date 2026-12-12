@@ -1,5 +1,17 @@
 # Release Notes
 
+## v1.25.5 (2026-12-12)
+### Fixed — Anand Rathi (`@rathi.com`) & Wealth Agency Emails/Excel Sheets Missed During Gmail Wealth Scan
+- **Quote-Free Gmail `X-GM-RAW` + Guaranteed RFC-3501 `FROM` Search (`imap_sync.py`):**
+  - Eliminated embedded double quotes inside Gmail `X-GM-RAW` queries (which previously caused `imaplib` `BAD` syntax errors to silently fall back to only the last 400 raw emails) and added explicit RFC-3501 `SINCE ... FROM "rathi.com"` / `icicidirect` / `icicisecurities` / `icicipru` / `nuvama` / `camsonline` / `kfintech` / `nsdl` / `cdsl` searches so every Anand Rathi & ICICI email across the full time window is retrieved.
+  - Prioritized wealth agency emails when sampling multi-year histories and increased body capture length from 4,500 to 8,000 characters.
+- **Excel (`.xlsx` / `.xls`) Attachment Conversion for Gemini (`statement_parser.py`):**
+  - Added `_convert_excel_bytes_to_text()` so Excel portfolio reports attached by Anand Rathi / ICICI / broker RMs are cleanly converted (all sheets) to `text/plain` CSV before sending to Gemini REST API (which rejects raw `.xlsx` MIME types).
+- **Chunked Email-Body Parsing (`imap_sync.py`):**
+  - Batched `inv_text_blocks` into chunks of 10 emails per Gemini call to prevent output token truncation across multi-year scans.
+- **Transparent Scan Diagnostics (`views/portfolio.py`):**
+  - Added a **`🔎 Scan Diagnostics`** expander in `📈 Portfolio → 📩 Email Wealth` showing exact matched sender domains (e.g. `rathi.com (14)`), any locked PDFs with password hints, and any parse warnings.
+
 ## v1.25.4 (2026-12-12)
 ### Improved — Dedicated `from:rathi.com` & Relationship Manager Email Capture
 - **Guaranteed `@rathi.com` & Wealth Agency Capture (`imap_sync.py`):**

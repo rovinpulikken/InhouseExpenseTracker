@@ -387,30 +387,52 @@ def decrypt_pdf_bytes(file_bytes, pdf_password="", extra_passwords=None):
     raise ValueError("PDF is password-protected and could not be unlocked with your saved Bank or CAS PDF passwords.")
 
 
+def _convert_excel_bytes_to_text(file_bytes: bytes, filename: str) -> bytes:
+    """
+    Convert .xlsx / .xls workbooks into clean plain-text CSV blocks (all sheets)
+    because Gemini REST API inline_data rejects Office spreadsheet MIME types.
+    """
+    try:
+        sheets = pd.read_excel(io.BytesIO(file_bytes), sheet_name=None)
+        blocks = [f"=== EXCEL FILE: {filename} ==="]
+        for s_name, s_df in (sheets or {}).items():
+            if s_df is None or s_df.empty:
+                continue
+            s_df = s_df.dropna(how="all").dropna(axis=1, how="all")
+            if s_df.empty:
+                continue
+            blocks.append(f"\n--- SHEET: {s_name} ---")
+            blocks.append(s_df.head(500).to_csv(index=False))
+        return "\n".join(blocks).encode("utf-8")
+    except Exception:
+        return file_bytes
+
+
 def parse_investment_with_gemini(file_bytes, filename, api_key, pdf_password="", extra_passwords=None):
     """
-    Parses any investment statement, CAS PDF, contract note, SIP allotment, or dividend email
-    using Gemini REST API (no SDK dependency). Supports encrypted PDFs.
+    Parses any investment statement, CAS PDF, contract note, SIP allotment, Excel wealth report,
+    or dividend email using Gemini REST API (no SDK dependency). Supports encrypted PDFs.
     """
-    # Determine MIME type
-    mime_type, _ = mimetypes.guess_type(filename)
-    if not mime_type:
-        fl = filename.lower()
-        if fl.endswith('.csv'):    mime_type = 'text/csv'
-        elif fl.endswith('.txt'):  mime_type = 'text/plain'
-        elif fl.endswith('.pdf'):  mime_type = 'application/pdf'
-        elif fl.endswith('.xlsx'): mime_type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-        elif fl.endswith('.xls'):  mime_type = 'application/vnd.ms-excel'
-        elif fl.endswith(('.jpg', '.jpeg')): mime_type = 'image/jpeg'
-        elif fl.endswith('.png'):  mime_type = 'image/png'
-        elif fl.endswith('.webp'): mime_type = 'image/webp'
-        elif fl.endswith('.bmp'):  mime_type = 'image/bmp'
-        elif fl.endswith(('.tif', '.tiff')): mime_type = 'image/tiff'
-        elif fl.endswith('.gif'):  mime_type = 'image/gif'
-        elif fl.endswith('.heic'): mime_type = 'image/heic'
-        else: mime_type = 'application/octet-stream'
+    fl = filename.lower()
+    if fl.endswith(('.xlsx', '.xls')):
+        file_bytes = _convert_excel_bytes_to_text(file_bytes, filename)
+        mime_type = 'text/plain'
+    else:
+        mime_type, _ = mimetypes.guess_type(filename)
+        if not mime_type:
+            if fl.endswith('.csv'):    mime_type = 'text/csv'
+            elif fl.endswith('.txt'):  mime_type = 'text/plain'
+            elif fl.endswith('.pdf'):  mime_type = 'application/pdf'
+            elif fl.endswith(('.jpg', '.jpeg')): mime_type = 'image/jpeg'
+            elif fl.endswith('.png'):  mime_type = 'image/png'
+            elif fl.endswith('.webp'): mime_type = 'image/webp'
+            elif fl.endswith('.bmp'):  mime_type = 'image/bmp'
+            elif fl.endswith(('.tif', '.tiff')): mime_type = 'image/tiff'
+            elif fl.endswith('.gif'):  mime_type = 'image/gif'
+            elif fl.endswith('.heic'): mime_type = 'image/heic'
+            else: mime_type = 'application/octet-stream'
 
-    if filename.lower().endswith('.pdf'):
+    if fl.endswith('.pdf'):
         file_bytes = decrypt_pdf_bytes(file_bytes, pdf_password=pdf_password, extra_passwords=extra_passwords)
 
     prompt = """
@@ -504,25 +526,27 @@ def parse_expense_statement_with_gemini(file_bytes, filename, api_key, pdf_passw
     CR entries that are credit card bill payments/settlements are excluded — they are debt settlements,
     not expenses or income, and must not be double-counted.
     """
-    # Determine MIME type
-    mime_type, _ = mimetypes.guess_type(filename)
-    if not mime_type:
-        fl = filename.lower()
-        if fl.endswith('.csv'):    mime_type = 'text/csv'
-        elif fl.endswith('.txt'):  mime_type = 'text/plain'
-        elif fl.endswith('.pdf'):  mime_type = 'application/pdf'
-        elif fl.endswith('.xlsx'): mime_type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-        elif fl.endswith('.xls'):  mime_type = 'application/vnd.ms-excel'
-        elif fl.endswith(('.jpg', '.jpeg')): mime_type = 'image/jpeg'
-        elif fl.endswith('.png'):  mime_type = 'image/png'
-        elif fl.endswith('.webp'): mime_type = 'image/webp'
-        elif fl.endswith('.bmp'):  mime_type = 'image/bmp'
-        elif fl.endswith(('.tif', '.tiff')): mime_type = 'image/tiff'
-        elif fl.endswith('.gif'):  mime_type = 'image/gif'
-        elif fl.endswith('.heic'): mime_type = 'image/heic'
-        else: mime_type = 'application/octet-stream'
+    # Determine MIME type (convert Excel workbooks to text/plain so Gemini REST API accepts them)
+    fl = filename.lower()
+    if fl.endswith(('.xlsx', '.xls')):
+        file_bytes = _convert_excel_bytes_to_text(file_bytes, filename)
+        mime_type = 'text/plain'
+    else:
+        mime_type, _ = mimetypes.guess_type(filename)
+        if not mime_type:
+            if fl.endswith('.csv'):    mime_type = 'text/csv'
+            elif fl.endswith('.txt'):  mime_type = 'text/plain'
+            elif fl.endswith('.pdf'):  mime_type = 'application/pdf'
+            elif fl.endswith(('.jpg', '.jpeg')): mime_type = 'image/jpeg'
+            elif fl.endswith('.png'):  mime_type = 'image/png'
+            elif fl.endswith('.webp'): mime_type = 'image/webp'
+            elif fl.endswith('.bmp'):  mime_type = 'image/bmp'
+            elif fl.endswith(('.tif', '.tiff')): mime_type = 'image/tiff'
+            elif fl.endswith('.gif'):  mime_type = 'image/gif'
+            elif fl.endswith('.heic'): mime_type = 'image/heic'
+            else: mime_type = 'application/octet-stream'
 
-    if filename.lower().endswith('.pdf'):
+    if fl.endswith('.pdf'):
         file_bytes = decrypt_pdf_bytes(file_bytes, pdf_password=pdf_password, extra_passwords=extra_passwords)
 
     prompt = """

@@ -573,19 +573,23 @@ def parse_financial_emails(
         })
 
     if inv_text_blocks:
-        combined_inv = "\n".join(inv_text_blocks)
-        try:
-            parsed_inv_txt = parse_investment_with_gemini(
-                file_bytes=combined_inv.encode("utf-8"),
-                filename="investment_emails.txt",
-                api_key=api_key,
-            )
-            if parsed_inv_txt:
-                for row in parsed_inv_txt:
-                    row.setdefault("_source_file", "Email Body (Investment)")
-                inv_items.extend(parsed_inv_txt)
-        except Exception as ex:
-            warnings.append(f"Investment email text parsing failed: {ex}")
+        # Process in clean batches of 10 emails so Gemini never truncates long multi-year histories
+        batch_size = 10
+        for b_start in range(0, len(inv_text_blocks), batch_size):
+            batch_blocks = inv_text_blocks[b_start : b_start + batch_size]
+            combined_inv = "\n".join(batch_blocks)
+            try:
+                parsed_inv_txt = parse_investment_with_gemini(
+                    file_bytes=combined_inv.encode("utf-8"),
+                    filename=f"investment_emails_batch_{b_start // batch_size + 1}.txt",
+                    api_key=api_key,
+                )
+                if parsed_inv_txt:
+                    for row in parsed_inv_txt:
+                        row.setdefault("_source_file", "Email Body (Investment)")
+                    inv_items.extend(parsed_inv_txt)
+            except Exception as ex:
+                warnings.append(f"Investment email text batch {b_start // batch_size + 1} failed: {ex}")
 
     # Enrich AMFI numeric scheme codes if any
     if inv_items:
@@ -703,15 +707,12 @@ def build_gmail_investment_queries(
     custom_agencies: str = "",
 ) -> List[str]:
     """
-    Build one or more fast Gmail server-side `X-GM-RAW` search queries covering
-    Indian investment emails across Inbox, Archived, and Labels — including
-    wealth management agencies (Anand Rathi, ICICI, Motilal Oswal, Nuvama,
-    360 ONE, Kotak, HDFC, Axis, SBI, NJ Wealth, PMS/AIF/MLDs) plus AMCs,
-    depositories, exchanges, and brokers.
+    Build quote-free Gmail server-side `X-GM-RAW` search queries (no embedded double
+    quotes, so Python `imaplib` sends valid syntax every time!) covering Indian
+    wealth agencies (Anand Rathi @rathi.com, ICICI, Motilal Oswal, Nuvama, 360 ONE,
+    Kotak, HDFC, Axis, SBI, NJ Wealth, PMS/AIF/MLDs) plus AMCs, depositories & brokers.
     """
     scope = (focus_scope or "all").strip().lower()
-    exclusions = '-"NFO launch" -"webinar" -"refer and earn"'
-
     pk = (period_key or "1y").strip().lower()
     time_clause = {
         "6m": "newer_than:6m",
@@ -721,64 +722,52 @@ def build_gmail_investment_queries(
     }.get(pk, "")
 
     def _wrap(terms: str) -> str:
-        return " ".join(p for p in (terms, exclusions, time_clause) if p).strip()
+        return f"{terms} {time_clause}".strip() if time_clause else terms.strip()
 
-    # If the user entered specific agencies/senders (e.g. "Anand Rathi, ICICI, Nuvama")
+    # Custom user-specified agencies/senders (e.g. "rathi.com, icici")
     custom_clean = [a.strip() for a in str(custom_agencies or "").split(",") if a.strip()]
     if custom_clean:
-        quoted = []
+        clauses: List[str] = []
         for a in custom_clean:
-            clean_a = a.replace('"', "").strip()
-            if " " in clean_a:
-                quoted.append(f'"{clean_a}"')
-            else:
-                quoted.append(clean_a)
-            # Helpful domain aliases for well-known Indian wealth agencies
+            clean_a = a.replace('"', "").replace("'", "").strip()
             low_a = clean_a.lower()
             if "anand" in low_a or "rathi" in low_a:
-                quoted.extend(["from:rathi.com", "rathi.com", '"Anand Rathi"', "anandrathi", "arwealth"])
+                clauses.extend(["from:rathi.com", "rathi.com", "anandrathi", "arwealth"])
             elif "icici" in low_a:
-                quoted.extend(["from:icicidirect.com", "from:icicisecurities.com", "from:icicipruamc.com", "icicidirect", "icicipru", "icicisecurities", "icicibank"])
-        uniq_q = list(dict.fromkeys(quoted))
+                clauses.extend(["from:icicidirect.com", "from:icicisecurities.com", "from:icicipruamc.com", "icicidirect", "icicipru", "icicisecurities"])
+            elif "." in clean_a and " " not in clean_a:
+                clauses.extend([f"from:{clean_a}", clean_a])
+            else:
+                clauses.append(clean_a.replace(" ", " "))
+        uniq_q = list(dict.fromkeys(clauses))
         return [_wrap(f"({' OR '.join(uniq_q)})")]
 
-    q_wealth_agencies = _wrap(
-        '(from:rathi.com OR "Anand Rathi" OR anandrathi OR arwealth '
-        'OR from:icicidirect.com OR from:icicisecurities.com OR from:icicipruamc.com OR "ICICI Direct" OR "ICICI Prudential" OR "ICICI Securities" OR "ICICI Wealth" '
-        'OR "Motilal Oswal" OR Nuvama OR Edelweiss OR "360 ONE" OR IIFL OR "Kotak Wealth" OR "Kotak Securities" '
-        'OR "HDFC Securities" OR "Axis Direct" OR "SBI Securities" OR "JM Financial" OR Centrum OR Avendus '
-        'OR "NJ Wealth" OR FundsIndia OR Scripbox OR Dezerv OR Sharekhan OR Geojit OR "Prabhudas Lilladher" '
-        'OR "Wealth Report" OR "Portfolio Report" OR "Portfolio Review" OR "Structured Product" OR MLD OR PMS OR AIF)'
+    # Split into compact, quote-free Gmail queries so none ever fails IMAP parsing
+    q_rathi_icici = _wrap(
+        "(from:rathi.com OR anandrathi OR arwealth OR from:icicidirect.com OR from:icicisecurities.com OR from:icicipruamc.com OR icicidirect OR icicipru)"
+    )
+    q_other_wealth = _wrap(
+        "(motilaloswal OR nuvama OR edelweiss OR 360.one OR iifl OR kotaksecurities OR hdfcsec OR axisdirect OR sbisecurities OR jmfinancial OR centrum OR avendus OR njwealth OR fundsindia OR scripbox OR dezerv OR sharekhan OR geojit)"
     )
     q_core_mf_brokers = _wrap(
-        '(CAMS OR KFintech OR NSDL OR CDSL OR "Consolidated Account Statement" OR eCAS '
-        'OR Zerodha OR Groww OR Upstox OR "Angel One" OR Coin OR Kuvera OR INDmoney OR "Paytm Money" '
-        'OR MFCentral OR "Contract Note" OR "Trade Confirmation" OR "Mutual Fund" OR SIP OR allotment OR redemption)'
+        "(camsonline OR kfintech OR nsdl OR cdsl OR ecas OR zerodha OR groww OR upstox OR angelone OR kuvera OR indmoney OR paytmmoney OR mfcentral OR allotment OR redemption)"
     )
     q_div_bonds = _wrap(
-        '(dividend OR "interest payout" OR "RBI Retail Direct" OR SGB OR "Sovereign Gold" '
-        'OR EPFO OR "Provident Fund" OR NPS OR "Wint Wealth" OR GoldenPi OR "Link Intime" OR MUFG '
-        'OR "Fixed Deposit" OR "FD Advice" OR "Maturity Proceeds" OR "Capital Gain" OR LIC OR "HDFC Life" OR "ICICI Pru Life")'
+        "(dividend OR rbiretaildirect OR epfindia OR npscra OR wintwealth OR goldenpi OR linkintime OR licindia OR hdfclife OR iciciprulife)"
     )
 
     if scope == "wealth_agencies":
-        return [q_wealth_agencies]
+        return [q_rathi_icici, q_other_wealth]
     if scope == "mf_cas":
-        return [_wrap(
-            '(CAMS OR KFintech OR "Consolidated Account Statement" OR eCAS OR "Mutual Fund" '
-            'OR SIP OR allotment OR redemption OR NAV OR "Account Statement" OR Coin OR Kuvera OR MFCentral OR "NJ Wealth" OR "ICICI Prudential")'
-        )]
+        return [_wrap("(camsonline OR kfintech OR ecas OR mfcentral OR kuvera OR njwealth OR icicipru OR from:rathi.com)")]
     if scope == "stocks":
-        return [_wrap(
-            '(Zerodha OR Groww OR "ICICI Direct" OR "ICICI Securities" OR "HDFC Securities" OR Upstox OR "Angel One" '
-            'OR "Kotak Securities" OR "Motilal Oswal" OR "Anand Rathi" OR Sharekhan OR Geojit OR Dhan OR Fyers '
-            'OR NSDL OR CDSL OR "Contract Note" OR "Trade Confirmation" OR NSE OR BSE OR Demat OR "Holding Statement")'
-        )]
+        return [
+            _wrap("(zerodha OR groww OR upstox OR angelone OR icicidirect OR icicisecurities OR hdfcsec OR kotaksecurities OR from:rathi.com OR motilaloswal OR sharekhan OR geojit OR nsdl OR cdsl)")
+        ]
     if scope == "dividends_bonds":
         return [q_div_bonds]
 
-    # Default 'all': run all 3 focused server-side queries and union the matching email IDs
-    return [q_wealth_agencies, q_core_mf_brokers, q_div_bonds]
+    return [q_rathi_icici, q_other_wealth, q_core_mf_brokers, q_div_bonds]
 
 
 def build_gmail_investment_query(period_key: str = "1y", focus_scope: str = "all", custom_agencies: str = "") -> str:
@@ -852,15 +841,15 @@ def fetch_historical_investment_emails(
             except Exception:
                 continue
 
-        # Fast server-side Gmail search via X-GM-RAW (union across focused sub-queries)
+        # Fast server-side Gmail search via X-GM-RAW (quote-free) + guaranteed RFC-3501 FROM fallback
         seen_raw = set()
         raw_ids: List[bytes] = []
         used_gm_raw = False
+        query_errors: List[str] = []
         for gq in gm_queries:
             try:
-                # Escape inner double quotes cleanly for IMAP quoted string
-                esc_q = gq.replace("\\", "\\\\").replace('"', '\\"')
-                st_s, msg_nums = mail.search(None, "X-GM-RAW", f'"{esc_q}"')
+                clean_q = gq.replace('"', "").replace("\\", "").strip()
+                st_s, msg_nums = mail.search(None, "X-GM-RAW", f'"{clean_q}"')
                 if st_s == "OK":
                     used_gm_raw = True
                     if msg_nums and msg_nums[0]:
@@ -868,6 +857,31 @@ def fetch_historical_investment_emails(
                             if eid not in seen_raw:
                                 seen_raw.add(eid)
                                 raw_ids.append(eid)
+            except Exception as qex:
+                query_errors.append(str(qex))
+
+        # Guaranteed RFC-3501 IMAP FROM search for high-priority wealth domains & custom agencies
+        date_since = (datetime.date.today() - datetime.timedelta(days=days)).strftime("%d-%b-%Y")
+        rfc_domains: List[str] = []
+        if custom_terms:
+            for ct in custom_terms:
+                if "anand" in ct or "rathi" in ct:
+                    rfc_domains.extend(["rathi.com", "anandrathi"])
+                elif "icici" in ct:
+                    rfc_domains.extend(["icicidirect", "icicisecurities", "icicipru"])
+                else:
+                    rfc_domains.append(ct)
+        elif focus_scope in ("all", "wealth_agencies"):
+            rfc_domains.extend(["rathi.com", "icicidirect", "icicisecurities", "icicipru", "nuvama", "motilaloswal", "360.one", "camsonline", "kfintech", "nsdl", "cdsl", "zerodha", "groww"])
+
+        for dom in list(dict.fromkeys(rfc_domains)):
+            try:
+                st_f, f_nums = mail.search(None, f'(SINCE {date_since} FROM "{dom}")')
+                if st_f == "OK" and f_nums and f_nums[0]:
+                    for eid in f_nums[0].split():
+                        if eid not in seen_raw:
+                            seen_raw.add(eid)
+                            raw_ids.append(eid)
             except Exception:
                 continue
 
@@ -875,7 +889,6 @@ def fetch_historical_investment_emails(
         raw_ids.sort(key=lambda x: int(x) if x.isdigit() else 0)
 
         if not raw_ids and not used_gm_raw:
-            date_since = (datetime.date.today() - datetime.timedelta(days=days)).strftime("%d-%b-%Y")
             st_s, msg_nums = mail.search(None, f"(SINCE {date_since})")
             if st_s == "OK" and msg_nums and msg_nums[0]:
                 raw_ids = msg_nums[0].split()[-400:]
@@ -888,11 +901,14 @@ def fetch_historical_investment_emails(
                 "total_candidates": 0,
                 "folder": selected_folder,
                 "used_gm_raw": used_gm_raw,
+                "sender_domains": {},
+                "query_errors": query_errors,
             }
 
         # Filter by lightweight headers first, prioritizing wealth agencies + CAS + broker emails
-        inspected_pool = _select_evenly_spaced_ids(raw_ids, max(max_emails * 3, 200))
+        inspected_pool = _select_evenly_spaced_ids(raw_ids, max(max_emails * 4, 280))
         matched_meta: List[Dict[str, Any]] = []
+        priority_wealth_tags = ("rathi.com", "anandrathi", "icicidirect", "icicisecurities", "icicipru", "nuvama", "360.one", "motilaloswal", "camsonline", "kfintech", "nsdl", "cdsl")
         for e_id in inspected_pool:
             res, hdr_data = mail.fetch(
                 e_id, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID)])"
@@ -912,7 +928,7 @@ def fetch_historical_investment_emails(
             subject = _decode_mime_header(hdr_msg.get("Subject", ""))
             kind = classify_financial_email(sender, subject)
 
-            # If user explicitly filtered for specific agencies (e.g. "Anand Rathi, ICICI"),
+            # If user explicitly filtered for specific agencies (e.g. "rathi.com, icici"),
             # accept non-promo emails matching those agency names even with custom RM subjects
             if kind != "investment" and custom_terms:
                 combined_hdr = f"{sender} {subject}".lower()
@@ -924,6 +940,8 @@ def fetch_historical_investment_emails(
                 continue
 
             msg_id = str(hdr_msg.get("Message-ID") or "").strip() or f"imap-hist-{e_id.decode('utf-8', errors='ignore')}"
+            s_low_m = sender.lower()
+            is_priority = any(pt in s_low_m for pt in priority_wealth_tags)
             matched_meta.append({
                 "e_id": e_id,
                 "message_id": msg_id,
@@ -931,12 +949,26 @@ def fetch_historical_investment_emails(
                 "subject": subject,
                 "date": str(hdr_msg.get("Date") or ""),
                 "email_kind": "investment",
+                "_priority": is_priority,
             })
 
-        # Keep evenly spaced matched emails across the full period up to max_emails
+        # Keep ALL priority wealth agency emails first (up to 60% of budget), then evenly sample the rest
         if len(matched_meta) > max_emails:
-            keep_ids = set(_select_evenly_spaced_ids([m["e_id"] for m in matched_meta], max_emails))
+            pri_list = [m for m in matched_meta if m.get("_priority")]
+            reg_list = [m for m in matched_meta if not m.get("_priority")]
+            pri_cap = min(len(pri_list), max(int(max_emails * 0.65), 35))
+            keep_pri_ids = set(_select_evenly_spaced_ids([m["e_id"] for m in pri_list], pri_cap)) if len(pri_list) > pri_cap else {m["e_id"] for m in pri_list}
+            reg_cap = max(0, max_emails - len(keep_pri_ids))
+            keep_reg_ids = set(_select_evenly_spaced_ids([m["e_id"] for m in reg_list], reg_cap)) if reg_cap > 0 else set()
+            keep_ids = keep_pri_ids | keep_reg_ids
             matched_meta = [m for m in matched_meta if m["e_id"] in keep_ids]
+
+        # Track matched sender domains for transparent diagnostics in the UI
+        sender_domain_counts: Dict[str, int] = {}
+        for m in matched_meta:
+            dm = re.search(r"@([a-zA-Z0-9.\-]+)", m.get("sender", ""))
+            d_key = dm.group(1).lower() if dm else "other"
+            sender_domain_counts[d_key] = sender_domain_counts.get(d_key, 0) + 1
 
         # Download full payloads for matched investment emails
         results: List[Dict[str, Any]] = []
@@ -1006,7 +1038,7 @@ def fetch_historical_investment_emails(
                 "sender": meta["sender"],
                 "subject": meta["subject"],
                 "email_kind": "investment",
-                "body": body_text[:4500],
+                "body": body_text[:8000],
                 "attachments": attachments,
                 "pdf_attachments": [a for a in attachments if a["filename"].lower().endswith(".pdf")],
             })
@@ -1017,6 +1049,8 @@ def fetch_historical_investment_emails(
             "total_candidates": total_candidates,
             "folder": selected_folder,
             "used_gm_raw": used_gm_raw,
+            "sender_domains": sender_domain_counts,
+            "query_errors": query_errors,
         }
     finally:
         try:
