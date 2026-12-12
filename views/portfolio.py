@@ -960,13 +960,15 @@ def _render_email_wealth(inv_df: pd.DataFrame, current_user, user_family_id) -> 
                                     cas_pdf_password=current_user.get("cas_pdf_password", ""),
                                     user_profile=current_user,
                                 )
+                                _au_raw = parsed.get("auto_unlocked_pdfs", 0)
+                                _au_cnt = len(_au_raw) if isinstance(_au_raw, (list, tuple, set)) else int(_au_raw or 0)
                                 report = ewa.build_email_wealth_summary(
                                     extracted_items=parsed.get("investments", []),
                                     period_key=sel_period,
                                     period_label=imap_sync.HISTORICAL_PERIOD_LABELS[sel_period],
                                     focus_scope=imap_sync.HISTORICAL_FOCUS_LABELS[sel_focus],
                                     emails_scanned=len(emails_list),
-                                    auto_unlocked_pdfs=len(parsed.get("auto_unlocked_pdfs", [])),
+                                    auto_unlocked_pdfs=_au_cnt,
                                     locked_pdfs=parsed.get("locked_pdfs", []),
                                     warnings=parsed.get("warnings", []),
                                 )

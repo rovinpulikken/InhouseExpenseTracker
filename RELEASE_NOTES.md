@@ -1,5 +1,10 @@
 # Release Notes
 
+## v1.25.2 (2026-12-12)
+### Fixed — `TypeError: object of type 'int' has no len()` in Gmail Wealth Scan
+- **Root Cause:** `imap_sync.parse_financial_emails()` returns `auto_unlocked_pdfs` as an integer count, whereas `views/portfolio.py` called `len(parsed.get("auto_unlocked_pdfs", []))`.
+- **Fix (`views/portfolio.py`):** Handled both `int` and sequence values safely when passing `auto_unlocked_pdfs` to `build_email_wealth_summary()`.
+
 ## v1.25.1 (2026-12-12)
 ### Fixed — `NameError: name '_strip_html' is not defined` in Multi-Year Gmail Wealth Scan
 - **Root Cause:** `imap_sync.fetch_historical_investment_emails()` called `_strip_html(html_body)` instead of the module's existing `extract_text_from_html(html_body)` helper when parsing HTML-only investment emails.
