@@ -2145,13 +2145,23 @@ def test_email_wealth_analyzer_and_cache():
 
     init_db()
 
-    # 1. Server-side Gmail X-GM-RAW query builder across periods & scopes
+    # 1. Server-side Gmail X-GM-RAW query builder across periods, scopes & wealth agencies
     q_3y = imap_sync.build_gmail_investment_query("3y", "all")
     assert "newer_than:3y" in q_3y and "CAMS" in q_3y and "Zerodha" in q_3y
+    assert "Anand Rathi" in q_3y and "rathi.com" in q_3y and "ICICI Prudential" in q_3y and "Nuvama" in q_3y
     q_mf = imap_sync.build_gmail_investment_query("5y", "mf_cas")
     assert "newer_than:5y" in q_mf and "KFintech" in q_mf
     q_all = imap_sync.build_gmail_investment_query("all", "dividends_bonds")
     assert "newer_than:" not in q_all and "dividend" in q_all
+    q_custom = imap_sync.build_gmail_investment_queries("3y", "all", custom_agencies="Anand Rathi, ICICI")
+    assert len(q_custom) == 1 and "rathi.com" in q_custom[0] and "icicidirect" in q_custom[0]
+
+    # Classifier recognizes Anand Rathi (@rathi.com), ICICI Wealth/Pru, Nuvama, 360 ONE, PMS/MLD
+    assert imap_sync.classify_financial_email("wealth@rathi.com", "Monthly Portfolio Review & MLD Valuation") == "investment"
+    assert imap_sync.classify_financial_email("alerts@icicipruamc.com", "Account Statement - Folio 12345") == "investment"
+    assert imap_sync.classify_financial_email("rm@icicisecurities.com", "Quarterly Wealth Report & XIRR") == "investment"
+    assert imap_sync.classify_financial_email("clientdesk@nuvama.com", "PMS Performance Report Q3") == "investment"
+    assert imap_sync.classify_financial_email("reports@360.one", "Family Portfolio Summary") == "investment"
 
     # Evenly spaced historical sampler preserves chronological spread
     sample_ids = [str(i).encode() for i in range(1, 201)]

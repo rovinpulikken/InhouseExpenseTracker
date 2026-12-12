@@ -101,13 +101,23 @@ INVESTMENT_SENDER_KEYWORDS = (
     "camsonline", "cams", "kfintech", "karvy", "nsdl", "cdsl", "mfcentral",
     "linkintime", "mufg", "bigshareonline", "alankit", "integratedindia",
     "cameoindia", "purvashare", "beetal", "datamatics", "mcsregistrars",
-    # Brokers & Wealth Platforms
-    "zerodha", "coin@", "groww", "upstox", "icicidirect", "hdfcsec",
-    "angelone", "angelbroking", "kotaksecurities", "kuvera", "indmoney",
-    "paytmmoney", "smallcase", "motilaloswal", "anandrathi", "sharekhan",
-    "5paisa", "dhan.co", "fyers", "aliceblue", "geojit", "axisdirect",
-    "sbisecurities", "iiflsecurities", "nuvama", "scripbox", "etmoney",
-    "dezerv", "fisdom", "wealthy.in", "vestedfinance", "interactivebrokers",
+    # Brokers, Wealth Management Agencies, Private Banking & PMS/AIF Platforms
+    "zerodha", "coin@", "groww", "upstox", "icicidirect", "icicisecurities",
+    "icicipru", "iciciwealth", "icicibank", "hdfcsec", "hdfcwealth",
+    "angelone", "angelbroking", "kotaksecurities", "kotakwealth", "kotakcherry",
+    "kuvera", "indmoney", "paytmmoney", "smallcase", "motilaloswal",
+    "anandrathi", "rathi.com", "arwealth", "anandrathiwealth",
+    "sharekhan", "5paisa", "dhan.co", "fyers", "aliceblue", "geojit",
+    "axisdirect", "axissecurities", "axiswealth", "sbisecurities", "sbiwealth",
+    "iiflsecurities", "iiflwealth", "360.one", "nuvama", "edelweiss",
+    "jmfinancial", "centrum", "askgroup", "askwealth", "avendus", "waterfield",
+    "lgtwealth", "juliusbaer", "prabhudas", "plindia", "nirmalbang",
+    "religare", "ventura", "choiceindia", "smcindia", "mastertrust", "emkay",
+    "njwealth", "njindiaonline", "prudentcorporate", "fundsindia",
+    "scripbox", "etmoney", "dezerv", "fisdom", "wealthy.in", "assetplus",
+    "fintso", "mprofit", "valuefy", "vestedfinance", "interactivebrokers",
+    "bajajbroking", "bajajfinserv", "bajajallianz", "sc.com", "hsbc.co.in",
+    "pms", "wealth", "securities", "broking", "capital", "advisors", "advisory",
     # Indian Mutual Fund Houses (AMCs)
     "sbimf", "hdfcfund", "icicipruamc", "nipponindiaim", "ppfas", "axismf",
     "utimf", "miraeasset", "dspim", "kotakmf", "tatamutualfund",
@@ -144,7 +154,7 @@ INVESTMENT_SUBJECT_KEYWORDS = (
     "redemption confirmation", "switch confirmation", "stp confirmation",
     "swp confirmation", "nfo allotment", "purchase confirmation",
     "nav update", "fund value", "unit statement",
-    # Dividends, Corporate Actions, Bonds, Deposits, Retirement
+    # Dividends, Corporate Actions, Bonds, Deposits, Retirement & Wealth Agency Reports
     "dividend", "ipo allotment", "bonus shares", "stock split",
     "rights issue", "corporate action", "demat credit", "demat debit",
     "sovereign gold bond", "sgb", "rbi retail direct", "g-sec", "t-bill",
@@ -153,6 +163,16 @@ INVESTMENT_SUBJECT_KEYWORDS = (
     "interest certificate", "nps statement", "epf passbook", "ppf statement",
     "equity statement", "capital gain", "annual holding", "monthly holding",
     "ulip", "esop", "rsu vesting",
+    # Private Wealth / Agency Portfolio Reports (Anand Rathi, ICICI Wealth, Nuvama, 360 ONE, PMS/AIF/MLD)
+    "wealth report", "portfolio report", "portfolio review", "portfolio summary",
+    "investment summary", "investment report", "investment statement",
+    "valuation report", "valuation summary", "holding report", "performance report",
+    "pms statement", "pms report", "aif statement", "aif report",
+    "structured product", "market linked debenture", "mld ", " mld",
+    "debenture", "ncd allotment", "xirr", "asset allocation",
+    "transaction statement", "client portfolio", "family portfolio",
+    "capital account statement", "wealth management", "anand rathi",
+    "icici direct", "icici prudential", "icici securities", "icici wealth",
 )
 
 EXPENSE_SENDER_KEYWORDS = (
@@ -216,6 +236,9 @@ def classify_financial_email(sender: str, subject: str) -> Optional[str]:
             "confirmation", "dividend", "nav", "fund", "demat", "folio",
             "trade", "balance", "settlement", "maturity", "interest", "premium",
             "passbook", "coupon", "bond", "ipo", "bonus", "split", "alert",
+            "portfolio", "wealth", "investment", "report", "review", "pms", "aif",
+            "mld", "structured", "debenture", "ncd", "xirr", "return", "growth",
+            "capital", "equity", "mutual", "fixed deposit", "fd", "nps", "epf",
         )
     ):
         return "investment"
@@ -651,58 +674,101 @@ HISTORICAL_PERIOD_LABELS: Dict[str, str] = {
 }
 
 HISTORICAL_FOCUS_LABELS: Dict[str, str] = {
-    "all": "All Investments",
+    "all": "All Investments & Wealth Agencies",
+    "wealth_agencies": "Wealth Agencies (Anand Rathi, ICICI, Nuvama, 360 ONE, PMS/MLD)",
     "mf_cas": "Mutual Funds & CAS",
     "stocks": "Stocks, Demat & Brokers",
-    "dividends_bonds": "Dividends, Bonds, EPF & NPS",
+    "dividends_bonds": "Dividends, Bonds, FDs, EPF & NPS",
 }
 
 
-def build_gmail_investment_query(period_key: str = "1y", focus_scope: str = "all") -> str:
+def build_gmail_investment_queries(
+    period_key: str = "1y",
+    focus_scope: str = "all",
+    custom_agencies: str = "",
+) -> List[str]:
     """
-    Build a fast Gmail server-side `X-GM-RAW` search query covering Indian
-    investment emails across Inbox, Archived, and Labels.
+    Build one or more fast Gmail server-side `X-GM-RAW` search queries covering
+    Indian investment emails across Inbox, Archived, and Labels — including
+    wealth management agencies (Anand Rathi, ICICI, Motilal Oswal, Nuvama,
+    360 ONE, Kotak, HDFC, Axis, SBI, NJ Wealth, PMS/AIF/MLDs) plus AMCs,
+    depositories, exchanges, and brokers.
     """
     scope = (focus_scope or "all").strip().lower()
-    if scope == "mf_cas":
-        terms = (
-            '(CAMS OR KFintech OR "Consolidated Account Statement" OR eCAS OR "Mutual Fund" '
-            'OR "SIP" OR allotment OR redemption OR NAV OR "Account Statement" OR Coin OR Kuvera OR MFCentral)'
-        )
-    elif scope == "stocks":
-        terms = (
-            '(Zerodha OR Groww OR "ICICI Direct" OR "HDFC Securities" OR Upstox OR "Angel One" '
-            'OR "Kotak Securities" OR Dhan OR Fyers OR NSDL OR CDSL OR "Contract Note" '
-            'OR "Trade Confirmation" OR "NSE" OR "BSE" OR "Demat" OR "Holding Statement")'
-        )
-    elif scope == "dividends_bonds":
-        terms = (
-            '(dividend OR "interest payout" OR "RBI Retail Direct" OR SGB OR "Sovereign Gold" '
-            'OR EPFO OR "Provident Fund" OR NPS OR NSDL OR "Wint Wealth" OR GoldenPi OR "Link Intime" OR MUFG)'
-        )
-    else:
-        terms = (
-            '(CAMS OR KFintech OR NSDL OR CDSL OR "Consolidated Account Statement" OR eCAS '
-            'OR Zerodha OR Groww OR "ICICI Direct" OR "HDFC Securities" OR Upstox OR "Angel One" '
-            'OR Coin OR Kuvera OR MFCentral OR "Contract Note" OR "Trade Confirmation" '
-            'OR "Mutual Fund" OR "SIP" OR allotment OR redemption OR dividend OR EPFO OR NPS OR "RBI Retail Direct")'
-        )
-
-    # Exclude obvious marketing / promotional noise on Gmail's side
-    exclusions = '-"NFO launch" -"webinar" -"refer and earn" -"unsubscribe to stop offers"'
+    exclusions = '-"NFO launch" -"webinar" -"refer and earn"'
 
     pk = (period_key or "1y").strip().lower()
-    time_clause = ""
-    if pk == "6m":
-        time_clause = "newer_than:6m"
-    elif pk == "1y":
-        time_clause = "newer_than:1y"
-    elif pk == "3y":
-        time_clause = "newer_than:3y"
-    elif pk == "5y":
-        time_clause = "newer_than:5y"
+    time_clause = {
+        "6m": "newer_than:6m",
+        "1y": "newer_than:1y",
+        "3y": "newer_than:3y",
+        "5y": "newer_than:5y",
+    }.get(pk, "")
 
-    return " ".join(part for part in (terms, exclusions, time_clause) if part).strip()
+    def _wrap(terms: str) -> str:
+        return " ".join(p for p in (terms, exclusions, time_clause) if p).strip()
+
+    # If the user entered specific agencies/senders (e.g. "Anand Rathi, ICICI, Nuvama")
+    custom_clean = [a.strip() for a in str(custom_agencies or "").split(",") if a.strip()]
+    if custom_clean:
+        quoted = []
+        for a in custom_clean:
+            clean_a = a.replace('"', "").strip()
+            if " " in clean_a:
+                quoted.append(f'"{clean_a}"')
+            else:
+                quoted.append(clean_a)
+            # Helpful domain aliases for well-known Indian wealth agencies
+            low_a = clean_a.lower()
+            if "anand" in low_a or "rathi" in low_a:
+                quoted.extend(["rathi.com", "anandrathi", "arwealth"])
+            elif "icici" in low_a:
+                quoted.extend(["icicidirect", "icicipru", "icicisecurities", "icicibank"])
+        uniq_q = list(dict.fromkeys(quoted))
+        return [_wrap(f"({' OR '.join(uniq_q)})")]
+
+    q_wealth_agencies = _wrap(
+        '("Anand Rathi" OR rathi.com OR anandrathi OR arwealth '
+        'OR "ICICI Direct" OR "ICICI Prudential" OR "ICICI Securities" OR "ICICI Wealth" OR icicipru OR icicidirect '
+        'OR "Motilal Oswal" OR Nuvama OR Edelweiss OR "360 ONE" OR IIFL OR "Kotak Wealth" OR "Kotak Securities" '
+        'OR "HDFC Securities" OR "Axis Direct" OR "SBI Securities" OR "JM Financial" OR Centrum OR Avendus '
+        'OR "NJ Wealth" OR FundsIndia OR Scripbox OR Dezerv OR Sharekhan OR Geojit OR "Prabhudas Lilladher" '
+        'OR "Wealth Report" OR "Portfolio Report" OR "Portfolio Review" OR "Structured Product" OR MLD OR PMS OR AIF)'
+    )
+    q_core_mf_brokers = _wrap(
+        '(CAMS OR KFintech OR NSDL OR CDSL OR "Consolidated Account Statement" OR eCAS '
+        'OR Zerodha OR Groww OR Upstox OR "Angel One" OR Coin OR Kuvera OR INDmoney OR "Paytm Money" '
+        'OR MFCentral OR "Contract Note" OR "Trade Confirmation" OR "Mutual Fund" OR SIP OR allotment OR redemption)'
+    )
+    q_div_bonds = _wrap(
+        '(dividend OR "interest payout" OR "RBI Retail Direct" OR SGB OR "Sovereign Gold" '
+        'OR EPFO OR "Provident Fund" OR NPS OR "Wint Wealth" OR GoldenPi OR "Link Intime" OR MUFG '
+        'OR "Fixed Deposit" OR "FD Advice" OR "Maturity Proceeds" OR "Capital Gain" OR LIC OR "HDFC Life" OR "ICICI Pru Life")'
+    )
+
+    if scope == "wealth_agencies":
+        return [q_wealth_agencies]
+    if scope == "mf_cas":
+        return [_wrap(
+            '(CAMS OR KFintech OR "Consolidated Account Statement" OR eCAS OR "Mutual Fund" '
+            'OR SIP OR allotment OR redemption OR NAV OR "Account Statement" OR Coin OR Kuvera OR MFCentral OR "NJ Wealth" OR "ICICI Prudential")'
+        )]
+    if scope == "stocks":
+        return [_wrap(
+            '(Zerodha OR Groww OR "ICICI Direct" OR "ICICI Securities" OR "HDFC Securities" OR Upstox OR "Angel One" '
+            'OR "Kotak Securities" OR "Motilal Oswal" OR "Anand Rathi" OR Sharekhan OR Geojit OR Dhan OR Fyers '
+            'OR NSDL OR CDSL OR "Contract Note" OR "Trade Confirmation" OR NSE OR BSE OR Demat OR "Holding Statement")'
+        )]
+    if scope == "dividends_bonds":
+        return [q_div_bonds]
+
+    # Default 'all': run all 3 focused server-side queries and union the matching email IDs
+    return [q_wealth_agencies, q_core_mf_brokers, q_div_bonds]
+
+
+def build_gmail_investment_query(period_key: str = "1y", focus_scope: str = "all", custom_agencies: str = "") -> str:
+    """Single-query convenience wrapper returning the primary Gmail X-GM-RAW query."""
+    return " OR ".join(build_gmail_investment_queries(period_key=period_key, focus_scope=focus_scope, custom_agencies=custom_agencies))
 
 
 def _select_evenly_spaced_ids(email_ids: List[bytes], limit: int) -> List[bytes]:
@@ -738,18 +804,23 @@ def fetch_historical_investment_emails(
     imap_password: str,
     period_key: str = "1y",
     focus_scope: str = "all",
-    max_emails: int = 55,
+    max_emails: int = 80,
+    custom_agencies: str = "",
 ) -> Dict[str, Any]:
     """
     Multi-year investment email fetcher powered by Gmail's server-side `X-GM-RAW`
-    search across `[Gmail]/All Mail` (Inbox + Archived + Labels), with graceful
-    fallback to standard IMAP `SINCE` search.
+    search across `[Gmail]/All Mail` (Inbox + Archived + Labels), covering wealth
+    management agencies (Anand Rathi, ICICI, Nuvama, 360 ONE, Motilal Oswal, etc.),
+    AMCs, brokers, depositories, and RTAs, with standard IMAP `SINCE` fallback.
     """
     if not imap_username or not imap_password:
         raise ValueError("IMAP email or app password is not configured in Settings → Integrations.")
 
     days = HISTORICAL_PERIOD_DAYS.get((period_key or "1y").lower(), 366)
-    gm_query = build_gmail_investment_query(period_key=period_key, focus_scope=focus_scope)
+    gm_queries = build_gmail_investment_queries(
+        period_key=period_key, focus_scope=focus_scope, custom_agencies=custom_agencies
+    )
+    custom_terms = [t.strip().lower() for t in str(custom_agencies or "").split(",") if t.strip()]
 
     mail = imaplib.IMAP4_SSL("imap.gmail.com", 993)
     try:
@@ -766,22 +837,33 @@ def fetch_historical_investment_emails(
             except Exception:
                 continue
 
-        # Fast server-side Gmail search via X-GM-RAW; fallback to standard IMAP SINCE
+        # Fast server-side Gmail search via X-GM-RAW (union across focused sub-queries)
+        seen_raw = set()
         raw_ids: List[bytes] = []
         used_gm_raw = False
-        try:
-            st_s, msg_nums = mail.search(None, "X-GM-RAW", f'"{gm_query.replace(chr(34), "")}"')
-            if st_s == "OK" and msg_nums and msg_nums[0]:
-                raw_ids = msg_nums[0].split()
-                used_gm_raw = True
-        except Exception:
-            raw_ids = []
+        for gq in gm_queries:
+            try:
+                # Escape inner double quotes cleanly for IMAP quoted string
+                esc_q = gq.replace("\\", "\\\\").replace('"', '\\"')
+                st_s, msg_nums = mail.search(None, "X-GM-RAW", f'"{esc_q}"')
+                if st_s == "OK":
+                    used_gm_raw = True
+                    if msg_nums and msg_nums[0]:
+                        for eid in msg_nums[0].split():
+                            if eid not in seen_raw:
+                                seen_raw.add(eid)
+                                raw_ids.append(eid)
+            except Exception:
+                continue
+
+        # Sort chronologically by IMAP sequence number
+        raw_ids.sort(key=lambda x: int(x) if x.isdigit() else 0)
 
         if not raw_ids and not used_gm_raw:
             date_since = (datetime.date.today() - datetime.timedelta(days=days)).strftime("%d-%b-%Y")
             st_s, msg_nums = mail.search(None, f"(SINCE {date_since})")
             if st_s == "OK" and msg_nums and msg_nums[0]:
-                raw_ids = msg_nums[0].split()[-350:]
+                raw_ids = msg_nums[0].split()[-400:]
 
         total_candidates = len(raw_ids)
         if not raw_ids:
@@ -793,8 +875,8 @@ def fetch_historical_investment_emails(
                 "used_gm_raw": used_gm_raw,
             }
 
-        # Filter by lightweight headers first, prioritizing CAS / NSDL / CDSL / AMC / Broker emails
-        inspected_pool = _select_evenly_spaced_ids(raw_ids, max(max_emails * 3, 140))
+        # Filter by lightweight headers first, prioritizing wealth agencies + CAS + broker emails
+        inspected_pool = _select_evenly_spaced_ids(raw_ids, max(max_emails * 3, 200))
         matched_meta: List[Dict[str, Any]] = []
         for e_id in inspected_pool:
             res, hdr_data = mail.fetch(
@@ -814,6 +896,15 @@ def fetch_historical_investment_emails(
             sender = _decode_mime_header(hdr_msg.get("From", ""))
             subject = _decode_mime_header(hdr_msg.get("Subject", ""))
             kind = classify_financial_email(sender, subject)
+
+            # If user explicitly filtered for specific agencies (e.g. "Anand Rathi, ICICI"),
+            # accept non-promo emails matching those agency names even with custom RM subjects
+            if kind != "investment" and custom_terms:
+                combined_hdr = f"{sender} {subject}".lower()
+                is_promo = any(p in subject.lower() for p in PROMO_EXCLUSION_KEYWORDS)
+                if not is_promo and any(ct in combined_hdr for ct in custom_terms):
+                    kind = "investment"
+
             if kind != "investment":
                 continue
 

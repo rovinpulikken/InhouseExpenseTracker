@@ -419,8 +419,8 @@ The document may be a CAS/NSDL/CDSL PDF, CSV, Excel file, email text, or image. 
 
 Each dictionary MUST have the following keys and data types:
 - "name_or_symbol": (string) The name of the stock, mutual fund scheme, ETF, bond, FD, or asset.
-- "type": (string) One of: "Equity", "Mutual Funds", "Deposits", "Gold / SGB", "NPS / EPF / PPF", "Bonds / G-Sec", "ULIP / Insurance", "Alternative Asset".
-- "platform": (string) The exchange, broker, AMC, RTA, bank, or platform (e.g. "Zerodha", "Groww", "CAMS", "KFintech", "NSDL", "CDSL", "NSE", "BSE", "SBI MF", "HDFC MF", "PPFAS", "ICICI Direct", "RBI Retail Direct", "EPFO"). If unknown, use "Generic Broker".
+- "type": (string) One of: "Equity", "Mutual Funds", "Deposits", "Gold / SGB", "NPS / EPF / PPF", "Bonds / G-Sec", "Structured Products / MLD", "PMS / AIF", "ULIP / Insurance", "Alternative Asset".
+- "platform": (string) The wealth agency, exchange, broker, AMC, RTA, or bank (e.g. "Anand Rathi", "ICICI Direct", "ICICI Prudential", "ICICI Wealth", "Zerodha", "Groww", "CAMS", "KFintech", "NSDL", "CDSL", "NSE", "BSE", "Motilal Oswal", "Nuvama", "360 ONE", "Kotak Wealth", "HDFC Securities", "NJ Wealth", "SBI MF", "PPFAS", "RBI Retail Direct", "EPFO"). If unknown, use "Generic Broker".
 - "record_kind": (string) One of:
     * "snapshot" — full holding balance from a CAS, Demat, or portfolio valuation statement
     * "trade" — a single BUY, SELL, or SIP allotment / redemption confirmation

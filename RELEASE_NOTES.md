@@ -1,5 +1,15 @@
 # Release Notes
 
+## v1.25.3 (2026-12-12)
+### Added — Expanded Wealth Agency Coverage (Anand Rathi, ICICI Wealth/Securities/Pru, Nuvama, 360 ONE, PMS/AIF/MLD) & Agency Filter
+- **Wealth Agency Sender & Subject Coverage (`imap_sync.py`):**
+  - Expanded `INVESTMENT_SENDER_KEYWORDS`, `INVESTMENT_SUBJECT_KEYWORDS`, and `classify_financial_email()` to detect emails from **Anand Rathi** (`@rathi.com`, `@anandrathi.com`, `@arwealth`), **ICICI Direct / ICICI Securities / ICICI Prudential / ICICI Wealth**, **Motilal Oswal**, **Nuvama / Edelweiss**, **360 ONE / IIFL Wealth**, **Kotak Wealth**, **HDFC / Axis / SBI Securities & Wealth**, **JM Financial**, **Centrum**, **ASK**, **Avendus**, **NJ Wealth**, **Prudent**, **FundsIndia**, **Sharekhan**, **Geojit**, **Prabhudas Lilladher**, and **PMS / AIF / MLD / Structured Product / Wealth Report** statements.
+  - Upgraded `fetch_historical_investment_emails()` to union 3 focused Gmail `X-GM-RAW` server-side queries (Wealth Agencies + Core CAS/MF/Brokers + Dividends/Bonds/FDs), increased default scan depth to 80 emails, and added optional `custom_agencies` targeting.
+- **Parser & UI Enhancements (`statement_parser.py`, `views/portfolio.py`, `test_app.py`):**
+  - Added `"Structured Products / MLD"` and `"PMS / AIF"` asset types and wealth agency platform hints in `statement_parser.py`.
+  - Added a dedicated **"Wealth Agencies (Anand Rathi, ICICI, Nuvama, 360 ONE, PMS/MLD)"** scope preset plus an optional **Filter by Specific Wealth Agencies / Brokers** input in `📈 Portfolio → 📩 Email Wealth` (defaulting time window to **Last 3 Years**).
+  - Expanded `test_email_wealth_analyzer_and_cache` to assert Anand Rathi (`@rathi.com`), ICICI Securities/Pru, Nuvama, and 360 ONE classification & query coverage.
+
 ## v1.25.2 (2026-12-12)
 ### Fixed — `TypeError: object of type 'int' has no len()` in Gmail Wealth Scan
 - **Root Cause:** `imap_sync.parse_financial_emails()` returns `auto_unlocked_pdfs` as an integer count, whereas `views/portfolio.py` called `len(parsed.get("auto_unlocked_pdfs", []))`.

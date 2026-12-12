@@ -886,13 +886,13 @@ def _render_email_wealth(inv_df: pd.DataFrame, current_user, user_family_id) -> 
     import imap_sync
     import reconciliation_engine
 
-    if not hasattr(imap_sync, "fetch_historical_investment_emails"):
+    if not hasattr(imap_sync, "build_gmail_investment_queries"):
         importlib.reload(imap_sync)
 
     st.markdown("#### 📩 Gmail Investment Summary & Growth Over Time")
     st.caption(
-        "Scan your Gmail across **Inbox, Archived & Labels** for CAMS/KFintech CAS, NSDL/CDSL statements, "
-        "AMC SIPs, broker trade confirmations, and dividends — then visualize your total investment & wealth growth."
+        "Scan your Gmail across **Inbox, Archived & Labels** for **Anand Rathi, ICICI, Nuvama, 360 ONE, Motilal Oswal, "
+        "CAMS/KFintech CAS, NSDL/CDSL, AMC SIPs, broker contract notes, PMS/MLD & dividends** — then track total investment & growth."
     )
 
     imap_ready = email_sync_ui.is_imap_configured(current_user)
@@ -907,12 +907,12 @@ def _render_email_wealth(inv_df: pd.DataFrame, current_user, user_family_id) -> 
     else:
         period_keys = list(imap_sync.HISTORICAL_PERIOD_LABELS.keys())
         focus_keys = list(imap_sync.HISTORICAL_FOCUS_LABELS.keys())
-        sc1, sc2, sc3 = st.columns([1.4, 1.6, 1.3], vertical_alignment="bottom")
+        sc1, sc2, sc3 = st.columns([1.2, 1.8, 1.3], vertical_alignment="bottom")
         with sc1:
             sel_period = st.selectbox(
                 "Time Period",
                 options=period_keys,
-                index=period_keys.index("1y"),
+                index=period_keys.index("3y") if "3y" in period_keys else 0,
                 format_func=lambda k: imap_sync.HISTORICAL_PERIOD_LABELS[k],
                 key="ew_period_sel",
             )
@@ -926,6 +926,12 @@ def _render_email_wealth(inv_df: pd.DataFrame, current_user, user_family_id) -> 
             )
         with sc3:
             scan_clicked = st.button("🔍 Scan Gmail & Summarize", type="primary", use_container_width=True, key="ew_scan_btn")
+
+        custom_agencies = st.text_input(
+            "Filter by Specific Wealth Agencies / Brokers (optional, comma-separated)",
+            placeholder="Leave blank to scan ALL agencies (Anand Rathi, ICICI, CAMS, NSDL, Zerodha, etc.) — or type e.g. Anand Rathi, ICICI",
+            key="ew_custom_agencies",
+        ).strip()
 
         if scan_clicked:
             api_key = data_layer.get_gemini_api_key(current_user)
@@ -944,7 +950,8 @@ def _render_email_wealth(inv_df: pd.DataFrame, current_user, user_family_id) -> 
                                 imap_password=current_user.get("imap_app_password", ""),
                                 period_key=sel_period,
                                 focus_scope=sel_focus,
-                                max_emails=55,
+                                max_emails=80,
+                                custom_agencies=custom_agencies,
                             )
                             emails_list = fetched.get("emails", [])
                             if not emails_list:
