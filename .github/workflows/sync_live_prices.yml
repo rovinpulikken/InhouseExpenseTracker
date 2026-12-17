@@ -73,4 +73,4 @@ jobs:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
         run: |
-          python scripts/sync_prices_job.py --mode "${{ steps.mode.outputs.sync_mode }}" ${{ steps.mode.outputs.force_flag }}
+          python scripts/sync_prices_job.py --require-turso --mode "${{ steps.mode.outputs.sync_mode }}" ${{ steps.mode.outputs.force_flag }}

@@ -1,5 +1,12 @@
 # Release Notes
 
+## v1.25.6 (2026-12-17)
+### Fixed — GitHub Actions Scheduled Stock Auto-Sync Crash (`ModuleNotFoundError: No module named 'streamlit'`) & Yahoo Quote Resilience
+- **Root Cause:** `.github/workflows/sync_live_prices.yml` runs on a lightweight runner without `streamlit`, while `scripts/sync_prices_job.py` imported `email_utils.py`, which had an unguarded top-level `import streamlit as st` — crashing every scheduled stock/MF cron run immediately on startup.
+- **Headless Import Fix (`email_utils.py`):** Guarded `import streamlit as st` with `try/except ImportError` and routed both `send_otp_email()` and `send_price_alert_email()` through `_get_smtp_config()` (supports both `st.secrets["smtp"]` and headless `SMTP_*` env vars).
+- **Explicit Turso Guard (`scripts/sync_prices_job.py`, `.github/workflows/sync_live_prices.yml`):** Added `--require-turso` in the GitHub Actions workflow so missing `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` secrets fail loudly with a clear message instead of silently writing to ephemeral runner SQLite.
+- **Stock Quote Resilience & Zero-Units Visibility (`live_market_tracker.py`, `views/portfolio.py`):** Added MultiIndex-safe `yfinance 0.2.x/1.x` extraction plus a direct Yahoo Finance v8 Chart JSON fallback for any missed ticker, and surfaced `🟡 Add Units` on equity/MF holdings with `units == 0` so users immediately know why a manually entered holding was skipped.
+
 ## v1.25.5 (2026-12-12)
 ### Fixed — Anand Rathi (`@rathi.com`) & Wealth Agency Emails/Excel Sheets Missed During Gmail Wealth Scan
 - **Quote-Free Gmail `X-GM-RAW` + Guaranteed RFC-3501 `FROM` Search (`imap_sync.py`):**

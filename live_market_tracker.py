@@ -462,76 +462,135 @@ def resolve_stock_ticker_candidates(row: Dict[str, Any]) -> List[str]:
     return cands
 
 
+def _fetch_yahoo_chart_quote(ticker: str, timeout: int = 8) -> Optional[Dict[str, Any]]:
+    """Lightweight direct Yahoo Finance v8 Chart fallback (works even if yfinance hits crumb limits)."""
+    try:
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?range=5d&interval=1d"
+        resp = requests.get(
+            url,
+            timeout=timeout,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; FinCompass/1.0)"},
+        )
+        if resp.status_code != 200:
+            return None
+        payload = resp.json()
+        results = (payload.get("chart") or {}).get("result") or []
+        if not results:
+            return None
+        meta = results[0].get("meta") or {}
+        price = float(meta.get("regularMarketPrice") or 0.0)
+        prev_close = float(meta.get("chartPreviousClose") or meta.get("previousClose") or price)
+        if price <= 0:
+            closes = (((results[0].get("indicators") or {}).get("quote") or [{}])[0]).get("close") or []
+            valid_c = [float(c) for c in closes if c is not None and float(c) > 0]
+            if not valid_c:
+                return None
+            price = valid_c[-1]
+            prev_close = valid_c[-2] if len(valid_c) >= 2 else price
+        mkt_ts = meta.get("regularMarketTime")
+        as_of_str = (
+            datetime.datetime.utcfromtimestamp(int(mkt_ts)).strftime("%Y-%m-%d")
+            if mkt_ts
+            else datetime.date.today().isoformat()
+        )
+        src = "NSE" if ticker.endswith(".NS") else ("BSE" if ticker.endswith(".BO") else "Yahoo")
+        return {
+            "ticker": ticker,
+            "price": round(price, 2),
+            "prev_close": round(prev_close if prev_close > 0 else price, 2),
+            "as_of": as_of_str,
+            "source": src,
+        }
+    except Exception:
+        return None
+
+
 def fetch_stock_quotes_batch(tickers: List[str]) -> Dict[str, Dict[str, Any]]:
     """
     Fetch real closing / intraday prices and previous closes for a list of NSE/BSE tickers
-    in batches using yfinance. Returns {ticker: {price, prev_close, as_of, source}}.
+    in batches using yfinance, with direct Yahoo Chart v8 fallback for any missed ticker.
+    Returns {ticker: {price, prev_close, as_of, source}}.
     """
     unique = sorted({t.strip().upper() for t in tickers if t and str(t).strip()})
     if not unique:
         return {}
 
+    quotes: Dict[str, Dict[str, Any]] = {}
     try:
         import yfinance as yf
     except ImportError:
-        print("yfinance not installed; cannot fetch live stock quotes.")
-        return {}
+        yf = None
 
-    quotes: Dict[str, Dict[str, Any]] = {}
     chunk_size = 40
-
-    for start in range(0, len(unique), chunk_size):
-        chunk = unique[start : start + chunk_size]
-        try:
-            data = yf.download(
-                tickers=chunk,
-                period="5d",
-                interval="1d",
-                group_by="ticker" if len(chunk) > 1 else "column",
-                progress=False,
-                threads=True,
-                auto_adjust=False,
-            )
-            if data is None or data.empty:
-                continue
-
-            for t in chunk:
-                try:
-                    if len(chunk) == 1:
-                        close_series = data["Close"] if "Close" in data.columns else None
-                    else:
-                        if isinstance(data.columns, pd.MultiIndex) and t in data.columns.get_level_values(0):
-                            sub = data[t]
-                            close_series = sub["Close"] if "Close" in sub.columns else None
-                        else:
-                            close_series = None
-
-                    if close_series is None:
-                        continue
-                    if isinstance(close_series, pd.DataFrame):
-                        close_series = close_series.iloc[:, 0]
-                    valid = close_series.dropna()
-                    if valid.empty:
-                        continue
-
-                    latest_price = float(valid.iloc[-1])
-                    if latest_price <= 0:
-                        continue
-                    prev_close = float(valid.iloc[-2]) if len(valid) >= 2 and float(valid.iloc[-2]) > 0 else latest_price
-                    as_of_idx = valid.index[-1]
-                    as_of_str = as_of_idx.strftime("%Y-%m-%d") if hasattr(as_of_idx, "strftime") else str(as_of_idx)[:10]
-                    src = "NSE" if t.endswith(".NS") else ("BSE" if t.endswith(".BO") else "Yahoo")
-                    quotes[t] = {
-                        "ticker": t,
-                        "price": round(latest_price, 2),
-                        "prev_close": round(prev_close, 2),
-                        "as_of": as_of_str,
-                        "source": src,
-                    }
-                except Exception:
+    if yf is not None:
+        for start in range(0, len(unique), chunk_size):
+            chunk = unique[start : start + chunk_size]
+            try:
+                data = yf.download(
+                    tickers=chunk,
+                    period="5d",
+                    interval="1d",
+                    group_by="ticker" if len(chunk) > 1 else "column",
+                    progress=False,
+                    threads=True,
+                    auto_adjust=False,
+                )
+                if data is None or data.empty:
                     continue
-        except Exception as e:
-            print(f"yfinance batch fetch warning ({len(chunk)} tickers): {e}")
+
+                for t in chunk:
+                    try:
+                        close_series = None
+                        if len(chunk) == 1:
+                            if "Close" in data.columns:
+                                close_series = data["Close"]
+                            elif isinstance(data.columns, pd.MultiIndex):
+                                if "Close" in data.columns.get_level_values(0):
+                                    close_series = data["Close"]
+                                elif t in data.columns.get_level_values(0) and "Close" in data[t].columns:
+                                    close_series = data[t]["Close"]
+                        else:
+                            if isinstance(data.columns, pd.MultiIndex):
+                                lvl0 = data.columns.get_level_values(0)
+                                lvl1 = data.columns.get_level_values(1)
+                                if t in lvl0 and "Close" in data[t].columns:
+                                    close_series = data[t]["Close"]
+                                elif "Close" in lvl0 and t in lvl1:
+                                    close_series = data["Close"][t]
+
+                        if close_series is None:
+                            continue
+                        if isinstance(close_series, pd.DataFrame):
+                            close_series = close_series.iloc[:, 0]
+                        valid = close_series.dropna()
+                        if valid.empty:
+                            continue
+
+                        latest_price = float(valid.iloc[-1])
+                        if latest_price <= 0:
+                            continue
+                        prev_close = float(valid.iloc[-2]) if len(valid) >= 2 and float(valid.iloc[-2]) > 0 else latest_price
+                        as_of_idx = valid.index[-1]
+                        as_of_str = as_of_idx.strftime("%Y-%m-%d") if hasattr(as_of_idx, "strftime") else str(as_of_idx)[:10]
+                        src = "NSE" if t.endswith(".NS") else ("BSE" if t.endswith(".BO") else "Yahoo")
+                        quotes[t] = {
+                            "ticker": t,
+                            "price": round(latest_price, 2),
+                            "prev_close": round(prev_close, 2),
+                            "as_of": as_of_str,
+                            "source": src,
+                        }
+                    except Exception:
+                        continue
+            except Exception as e:
+                print(f"yfinance batch fetch warning ({len(chunk)} tickers): {e}")
+
+    # Direct Yahoo Chart v8 fallback for any ticker missed by yfinance
+    missing = [t for t in unique if t not in quotes]
+    for t in missing[:30]:
+        q = _fetch_yahoo_chart_quote(t)
+        if q:
+            quotes[t] = q
 
     return quotes
 
@@ -652,12 +711,16 @@ def sync_holdings_live_prices(
     for idx, row in df.iterrows():
         units = float(row.get("units") or 0.0)
         kind = classify_holding_asset(row.to_dict())
-        if kind == "manual" or units <= 0:
+        if kind == "manual":
             summary["manual"] += 1
             if not str(row.get("price_source") or "").strip():
                 df.at[idx, "price_source"] = "Manual"
             if not str(row.get("price_sync_status") or "").strip():
                 df.at[idx, "price_sync_status"] = "Manual"
+            continue
+        if units <= 0:
+            summary["manual"] += 1
+            df.at[idx, "price_sync_status"] = "Needs Units"
             continue
         if kind == "mf" and want_mf:
             mf_indices.append(idx)

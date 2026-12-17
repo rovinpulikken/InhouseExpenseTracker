@@ -256,10 +256,23 @@ def main() -> int:
     parser.add_argument("--mode", choices=["stocks", "mf", "all"], default="all")
     parser.add_argument("--force", action="store_true", help="Ignore per-user interval cooldowns and sync all non-off users")
     parser.add_argument("--dry-run", action="store_true", help="Fetch prices & evaluate alerts without writing to DB or sending emails")
+    parser.add_argument("--require-turso", action="store_true", help="Fail immediately if TURSO_DATABASE_URL / TURSO_AUTH_TOKEN are missing")
     args = parser.parse_args()
+
+    turso_url, turso_token = database.get_turso_credentials()
+    print(f"[FinCompass Price Sync] Starting mode={args.mode} force={args.force} dry_run={args.dry_run} db={database.get_db_type()}")
+    if args.require_turso and (not turso_url or not turso_token):
+        print(
+            "[FinCompass Price Sync] ERROR: TURSO_DATABASE_URL and TURSO_AUTH_TOKEN must be set "
+            "as GitHub Repository Secrets under Settings -> Secrets and variables -> Actions."
+        )
+        return 1
 
     result = run_scheduled_price_sync(mode=args.mode, force=args.force, dry_run=args.dry_run)
     print(f"[FinCompass Price Sync] {result}")
+    if args.require_turso and getattr(database, "_turso_disabled", False):
+        print(f"[FinCompass Price Sync] ERROR: Turso connection failed ({getattr(database, '_turso_fallback_reason', 'unknown')}).")
+        return 1
     return 0
 
 

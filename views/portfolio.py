@@ -384,6 +384,8 @@ def _render_grouped_summary(holdings_df: pd.DataFrame) -> None:
         as_of = str(row.get("price_as_of") or "").strip()
         if st_s == "Needs Ticker":
             return "🟠 Fix Ticker"
+        if st_s == "Needs Units":
+            return "🟡 Add Units"
         if st_s == "Review":
             return "🟡 Review"
         if src == "AMFI":

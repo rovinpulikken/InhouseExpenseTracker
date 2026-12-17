@@ -3,7 +3,10 @@ import base64
 import os
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
-import streamlit as st
+try:
+    import streamlit as st
+except ImportError:
+    st = None
 
 
 def _get_hero_b64() -> str:
@@ -18,7 +21,7 @@ def _get_hero_b64() -> str:
 def _get_smtp_config():
     """Read SMTP configuration from st.secrets['smtp'] or environment variables (for headless cron jobs)."""
     try:
-        if "smtp" in st.secrets:
+        if st is not None and "smtp" in st.secrets:
             smtp_conf = st.secrets["smtp"]
             user = smtp_conf.get("username")
             pwd = smtp_conf.get("password")
@@ -168,19 +171,15 @@ def send_otp_email(to_email: str, otp_code: str) -> bool:
     Requires st.secrets["smtp"] configuration.
     """
     try:
-        if "smtp" not in st.secrets:
-            print("Error: SMTP secrets not configured in .streamlit/secrets.toml")
+        smtp_cfg = _get_smtp_config()
+        if not smtp_cfg:
+            print("Error: SMTP credentials not configured in secrets or environment")
             return False
 
-        smtp_conf = st.secrets["smtp"]
-        smtp_server = smtp_conf.get("server", "smtp.gmail.com")
-        smtp_port = smtp_conf.get("port", 465)
-        sender_email = smtp_conf.get("username")
-        sender_password = smtp_conf.get("password")
-
-        if not sender_email or not sender_password:
-            print("Error: SMTP credentials missing")
-            return False
+        smtp_server = smtp_cfg["server"]
+        smtp_port = smtp_cfg["port"]
+        sender_email = smtp_cfg["username"]
+        sender_password = smtp_cfg["password"]
 
         msg = MIMEMultipart("alternative")
         msg["From"] = f"FinCompass <{sender_email}>"
