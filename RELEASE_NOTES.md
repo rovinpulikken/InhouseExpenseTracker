@@ -1,5 +1,9 @@
 # Release Notes
 
+## v1.25.7 (2026-12-19)
+### Fixed — GitHub Actions Node.js 20 Deprecation Warning
+- Updated `.github/workflows/sync_live_prices.yml` from `actions/checkout@v4` and `actions/setup-python@v5` to `actions/checkout@v7` and `actions/setup-python@v7` to run natively on Node.js 24 with zero deprecation warnings.
+
 ## v1.25.6 (2026-12-17)
 ### Fixed — GitHub Actions Scheduled Stock Auto-Sync Crash (`ModuleNotFoundError: No module named 'streamlit'`) & Yahoo Quote Resilience
 - **Root Cause:** `.github/workflows/sync_live_prices.yml` runs on a lightweight runner without `streamlit`, while `scripts/sync_prices_job.py` imported `email_utils.py`, which had an unguarded top-level `import streamlit as st` — crashing every scheduled stock/MF cron run immediately on startup.
