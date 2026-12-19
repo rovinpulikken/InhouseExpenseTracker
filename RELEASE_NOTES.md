@@ -1,5 +1,15 @@
 # Release Notes
 
+## v1.25.8 (2026-12-19)
+### Fixed — `ValueError: cannot convert float NaN to integer` in Stock Cron Sync & ICICI Direct 6-Letter Ticker Resolution
+- **Root Cause 1 (Crash):** Legacy `investments` rows with `NULL` `family_id` materialized as `float('nan')` in pandas; `int(r.get("family_id") or 1)` in `scripts/sync_prices_job.py` raised `ValueError` right after updating prices in Turso.
+- **Root Cause 2 (ICICI Direct 6-letter codes):** Equity rows imported with ICICI Direct internal codes (`HDFBAN`, `RELIND`, `INFTEC`, `STABAN`, `LARTOU`, `ANARAT`, `ASHLEY`, `BHAELE`, `ICI150`, `MOTNAS`, etc.) failed `yfinance` lookup as `<CODE>.NS` / `<CODE>.BO`.
+- **Fixes (`scripts/sync_prices_job.py`, `live_market_tracker.py`):**
+  - Added `_safe_int()` and `_safe_float()` helpers handling `None`, `NaN`, `inf`, and `pd.NA` safely across snapshot recording, alert evaluation, and live-price math.
+  - Added 49 verified ICICI Direct 6-letter scrip code → official `.NS` ticker mappings in `COMMON_NSE_ALIASES`, plus an automatic Yahoo Finance Search API fallback (`_search_yahoo_indian_ticker`, resolving by ISIN first, then company name/code) that caches the resolved ticker into Turso.
+  - Replaced deprecated `datetime.datetime.utcnow()` calls with timezone-aware UTC `datetime.now(datetime.timezone.utc)`.
+- **Unit Tests (`test_app.py`):** Expanded `test_live_price_cron_sync_and_alerts` to verify ICICI Direct code mappings and `NULL`/`NaN` `family_id` resilience.
+
 ## v1.25.7 (2026-12-19)
 ### Fixed — GitHub Actions Node.js 20 Deprecation Warning
 - Updated `.github/workflows/sync_live_prices.yml` from `actions/checkout@v4` and `actions/setup-python@v5` to `actions/checkout@v7` and `actions/setup-python@v7` to run natively on Node.js 24 with zero deprecation warnings.

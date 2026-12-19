@@ -132,6 +132,58 @@ COMMON_NSE_ALIASES: Dict[str, str] = {
     "LIQUIDBEES": "LIQUIDBEES.NS",
     "MON100": "MON100.NS",
     "MAFANG": "MAFANG.NS",
+    # ICICI Direct 6-letter scrip codes -> official NSE tickers
+    "ADAENT": "ADANIENT.NS",
+    "ANARAT": "ANANDRATHI.NS",
+    "ASHLEY": "ASHOKLEY.NS",
+    "ASIPAI": "ASIANPAINT.NS",
+    "ASTPOL": "ASTRAL.NS",
+    "AXIBAN": "AXISBANK.NS",
+    "BHAELE": "BEL.NS",
+    "CADHEA": "ZYDUSLIFE.NS",
+    "CANBAN": "CANBK.NS",
+    "COALIN": "COALINDIA.NS",
+    "COMAGE": "CAMS.NS",
+    "DABIND": "DABUR.NS",
+    "ENGIND": "ENGINERSIN.NS",
+    "FEDBAN": "FEDERALBNK.NS",
+    "GODCON": "GODREJCP.NS",
+    "HDFBAN": "HDFCBANK.NS",
+    "HINAER": "HAL.NS",
+    "HINDAL": "HINDALCO.NS",
+    "HINLEV": "HINDUNILVR.NS",
+    "HYUMOT": "HYUNDAI.NS",
+    "ICI150": "MIDCAPIETF.NS",
+    "IDFBAN": "IDFCFIRSTB.NS",
+    "INDOIL": "IOC.NS",
+    "INDRAI": "IRCTC.NS",
+    "INFTEC": "INFY.NS",
+    "JSWENE": "JSWENERGY.NS",
+    "KECIN": "KEC.NS",
+    "LARTOU": "LT.NS",
+    "LGELEC": "LGEINDIA.NS",
+    "LIC": "LICI.NS",
+    "LTFINA": "LTF.NS",
+    "MAHMAH": "M&M.NS",
+    "MOTNAS": "MON100.NS",
+    "NAGCON": "NCC.NS",
+    "NATPHA": "NATCOPHARM.NS",
+    "NOVART": "NOVARTIND.NS",
+    "NTPGRE": "NTPCGREEN.NS",
+    "OILIND": "OIL.NS",
+    "PETLNG": "PETRONET.NS",
+    "PINLAB": "PINELABS.NS",
+    "PNCINF": "PNCINFRA.NS",
+    "POWGRI": "POWERGRID.NS",
+    "PUNBAN": "PNB.NS",
+    "RAICOR": "RAILTEL.NS",
+    "RAIVIK": "RVNL.NS",
+    "RELIND": "RELIANCE.NS",
+    "STABAN": "SBIN.NS",
+    "TATCAP": "TATACAP.NS",
+    "TITIND": "TITAN.NS",
+    "UJJSMA": "UJJIVANSFB.NS",
+    "VEDLIM": "VEDL.NS",
 }
 
 _MANUAL_ASSET_KEYWORDS = (
@@ -141,8 +193,45 @@ _MANUAL_ASSET_KEYWORDS = (
 )
 
 
+def _utc_now_naive() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    """Convert any scalar (including float NaN / pd.NA / None) safely to int."""
+    if val is None:
+        return default
+    try:
+        if pd.isna(val):
+            return default
+    except Exception:
+        pass
+    try:
+        return int(float(val))
+    except (ValueError, TypeError, OverflowError):
+        return default
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    """Convert any scalar (including float NaN / inf / pd.NA / None) safely to finite float."""
+    if val is None:
+        return default
+    try:
+        if pd.isna(val):
+            return default
+    except Exception:
+        pass
+    try:
+        f = float(val)
+        if pd.isna(f) or f in (float("inf"), float("-inf")):
+            return default
+        return f
+    except (ValueError, TypeError):
+        return default
+
+
 def _now_ist(now_utc: Optional[datetime.datetime] = None) -> datetime.datetime:
-    base = now_utc or datetime.datetime.utcnow()
+    base = now_utc or _utc_now_naive()
     if base.tzinfo is not None:
         base = base.astimezone(datetime.timezone.utc).replace(tzinfo=None)
     return base + IST_OFFSET
@@ -193,7 +282,7 @@ def is_user_sync_due(
     if force:
         return True
 
-    now = (now_utc or datetime.datetime.utcnow()).replace(tzinfo=None)
+    now = (now_utc or _utc_now_naive()).replace(tzinfo=None)
     ist = now + IST_OFFSET
     last_dt = _parse_ts_utc(last_sync_at)
     if last_dt is None:
@@ -241,7 +330,7 @@ def is_alert_email_due(
     if af == "immediate":
         return True
 
-    now = (now_utc or datetime.datetime.utcnow()).replace(tzinfo=None)
+    now = (now_utc or _utc_now_naive()).replace(tzinfo=None)
     ist = now + IST_OFFSET
     last_dt = _parse_ts_utc(last_alert_at)
 
@@ -462,6 +551,37 @@ def resolve_stock_ticker_candidates(row: Dict[str, Any]) -> List[str]:
     return cands
 
 
+def _search_yahoo_indian_ticker(query: str, timeout: int = 6) -> Optional[str]:
+    """Resolve an ISIN or company name/code to an NSE (.NS) or BSE (.BO) symbol via Yahoo Search API."""
+    q = str(query or "").strip()
+    if not q or len(q) < 2:
+        return None
+    try:
+        resp = requests.get(
+            "https://query1.finance.yahoo.com/v1/finance/search",
+            params={"q": q, "quotesCount": 6, "newsCount": 0},
+            timeout=timeout,
+            headers={"User-Agent": "Mozilla/5.0 (compatible; FinCompass/1.0)"},
+        )
+        if resp.status_code != 200:
+            return None
+        quotes = (resp.json() or {}).get("quotes") or []
+        ns_hit = None
+        bo_hit = None
+        for item in quotes:
+            sym = str(item.get("symbol") or "").strip().upper()
+            qtype = str(item.get("quoteType") or "").strip().upper()
+            if qtype and qtype not in ("EQUITY", "ETF", "MUTUALFUND"):
+                continue
+            if sym.endswith(".NS") and not ns_hit:
+                ns_hit = sym
+            elif sym.endswith(".BO") and not bo_hit:
+                bo_hit = sym
+        return ns_hit or bo_hit
+    except Exception:
+        return None
+
+
 def _fetch_yahoo_chart_quote(ticker: str, timeout: int = 8) -> Optional[Dict[str, Any]]:
     """Lightweight direct Yahoo Finance v8 Chart fallback (works even if yfinance hits crumb limits)."""
     try:
@@ -626,21 +746,22 @@ def evaluate_portfolio_alerts(portfolio_df: pd.DataFrame) -> List[Dict[str, Any]
         return []
     alerts: List[Dict[str, Any]] = []
     for _, row in portfolio_df.iterrows():
-        inv_amt = float(row.get("investment_amount") or 0.0)
-        curr_val = float(row.get("current_value") or 0.0)
+        inv_amt = _safe_float(row.get("investment_amount"), 0.0)
+        curr_val = _safe_float(row.get("current_value"), 0.0)
         if inv_amt <= 0:
             continue
         ret_pct = round(((curr_val - inv_amt) / inv_amt) * 100.0, 2)
-        sl = float(row.get("stop_loss_pct") or 0.0)
-        tp = float(row.get("target_profit_pct") or 0.0)
+        sl = _safe_float(row.get("stop_loss_pct"), 0.0)
+        tp = _safe_float(row.get("target_profit_pct"), 0.0)
         name = str(row.get("resolved_name") or row.get("description") or row.get("platform") or "Holding").strip()
-        inv_id = int(row["id"]) if "id" in row and pd.notna(row["id"]) else 0
+        inv_id = _safe_int(row.get("id"), 0)
+        fam_id = _safe_int(row.get("family_id"), 1)
 
         if sl < 0 and ret_pct <= sl:
             alerts.append({
                 "investment_id": inv_id,
                 "username": str(row.get("username") or ""),
-                "family_id": int(row.get("family_id") or 1),
+                "family_id": fam_id,
                 "holding_name": name,
                 "alert_type": "stop_loss",
                 "returns_pct": ret_pct,
@@ -651,7 +772,7 @@ def evaluate_portfolio_alerts(portfolio_df: pd.DataFrame) -> List[Dict[str, Any]
             alerts.append({
                 "investment_id": inv_id,
                 "username": str(row.get("username") or ""),
-                "family_id": int(row.get("family_id") or 1),
+                "family_id": fam_id,
                 "holding_name": name,
                 "alert_type": "target_hit",
                 "returns_pct": ret_pct,
@@ -709,7 +830,7 @@ def sync_holdings_live_prices(
     mf_indices = []
     eq_indices = []
     for idx, row in df.iterrows():
-        units = float(row.get("units") or 0.0)
+        units = _safe_float(row.get("units"), 0.0)
         kind = classify_holding_asset(row.to_dict())
         if kind == "manual":
             summary["manual"] += 1
@@ -732,9 +853,8 @@ def sync_holdings_live_prices(
         cat = amfi_catalog if amfi_catalog is not None else fetch_amfi_nav_catalog()
         for idx in mf_indices:
             row_dict = df.loc[idx].to_dict()
-            units = float(row_dict.get("units") or 0.0)
-            old_price = float(row_dict.get("last_live_price") or 0.0)
-            old_val = float(row_dict.get("current_value") or 0.0)
+            units = _safe_float(row_dict.get("units"), 0.0)
+            old_price = _safe_float(row_dict.get("last_live_price"), 0.0)
             match = match_amfi_holding(row_dict, cat)
             if not match:
                 df.at[idx, "price_sync_status"] = "Needs Ticker"
@@ -788,10 +908,36 @@ def sync_holdings_live_prices(
         fetcher = stock_fetcher or fetch_stock_quotes_batch
         quotes = fetcher(all_tickers)
 
+        # Auto-resolve unmatched broker codes via Yahoo Finance Search API (by ISIN first, then name)
+        # Only runs in live mode (skipped when a custom stock_fetcher mock is injected for unit tests)
+        if stock_fetcher is None:
+            resolved_extra_tickers: List[str] = []
+            for idx in eq_indices:
+                if any(c in quotes for c in cand_map.get(idx, [])):
+                    continue
+                rd = df.loc[idx].to_dict()
+                search_queries = []
+                isin_q = str(rd.get("isin") or "").strip().upper()
+                if len(isin_q) == 12:
+                    search_queries.append(isin_q)
+                for k in ("resolved_name", "description"):
+                    v = str(rd.get(k) or "").strip()
+                    if v and v not in search_queries:
+                        search_queries.append(v)
+                for sq in search_queries[:2]:
+                    found_sym = _search_yahoo_indian_ticker(sq)
+                    if found_sym:
+                        cand_map[idx] = [found_sym] + cand_map.get(idx, [])
+                        if found_sym not in quotes and found_sym not in resolved_extra_tickers:
+                            resolved_extra_tickers.append(found_sym)
+                        break
+            if resolved_extra_tickers:
+                quotes.update(fetch_stock_quotes_batch(resolved_extra_tickers))
+
         for idx in eq_indices:
             row_dict = df.loc[idx].to_dict()
-            units = float(row_dict.get("units") or 0.0)
-            old_price = float(row_dict.get("last_live_price") or 0.0)
+            units = _safe_float(row_dict.get("units"), 0.0)
+            old_price = _safe_float(row_dict.get("last_live_price"), 0.0)
             matched_q = None
             for cand in cand_map.get(idx, []):
                 if cand in quotes:

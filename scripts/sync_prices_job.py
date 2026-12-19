@@ -54,7 +54,7 @@ def run_scheduled_price_sync(
     for deterministic unit testing.
     """
     t0 = time.perf_counter()
-    now = (now_utc or datetime.datetime.utcnow()).replace(tzinfo=None)
+    now = (now_utc or datetime.datetime.now(datetime.timezone.utc)).replace(tzinfo=None)
     database.init_db()
 
     all_users = database.get_all_users_sync_prefs()
@@ -144,7 +144,7 @@ def run_scheduled_price_sync(
         database.apply_live_price_updates(summary["updates"])
         for _, r in updated_df.iterrows():
             if r.get("price_sync_status") == "OK":
-                families_to_snap.add(int(r.get("family_id") or 1))
+                families_to_snap.add(lmt._safe_int(r.get("family_id"), 1))
 
     if not dry_run:
         for fid in families_to_snap:
@@ -204,8 +204,8 @@ def run_scheduled_price_sync(
                 for a in to_send:
                     database.log_price_alert(
                         username=uname,
-                        family_id=u.get("family_id", 1),
-                        investment_id=a["investment_id"],
+                        family_id=lmt._safe_int(u.get("family_id"), 1),
+                        investment_id=lmt._safe_int(a.get("investment_id"), 0),
                         alert_type=a["alert_type"],
                         holding_name=a["holding_name"],
                         returns_pct=a["returns_pct"],

@@ -2130,6 +2130,34 @@ def test_live_price_cron_sync_and_alerts():
     runs_df = get_recent_price_sync_runs(limit=10)
     assert len(runs_df) >= 2
 
+    # 4. ICICI Direct 6-letter broker codes resolve cleanly to official NSE symbols
+    assert lmt.resolve_stock_ticker_candidates({"description": "HDFBAN"}) == ["HDFCBANK.NS"]
+    assert lmt.resolve_stock_ticker_candidates({"description": "RELIND"}) == ["RELIANCE.NS"]
+    assert lmt.resolve_stock_ticker_candidates({"description": "ANARAT"}) == ["ANANDRATHI.NS"]
+    assert lmt.resolve_stock_ticker_candidates({"description": "STABAN"}) == ["SBIN.NS"]
+    assert lmt.resolve_stock_ticker_candidates({"description": "LARTOU"}) == ["LT.NS"]
+    assert lmt.resolve_stock_ticker_candidates({"description": "ICI150"}) == ["MIDCAPIETF.NS"]
+    assert lmt.resolve_stock_ticker_candidates({"description": "MOTNAS"}) == ["MON100.NS"]
+
+    # 5. Safe handling of NaN family_id (legacy NULL rows must never crash cron)
+    assert lmt._safe_int(float("nan"), 1) == 1
+    assert lmt._safe_int(None, 1) == 1
+    assert lmt._safe_float(float("nan"), 0.0) == 0.0
+    from database import get_connection as _get_conn
+    _conn_nan = _get_conn()
+    _conn_nan.execute("UPDATE investments SET family_id = NULL WHERE id = ?", (int(hdfc["id"]),))
+    _conn_nan.commit()
+    _conn_nan.close()
+    res3 = run_scheduled_price_sync(
+        mode="stocks",
+        force=True,
+        dry_run=False,
+        now_utc=now_utc + _dt.timedelta(minutes=70),
+        stock_fetcher=_mock_stock_fetcher,
+        email_sender=_mock_email_sender,
+    )
+    assert res3["status"] == "success" and res3["updated"] >= 1
+
     print("✅ Live price cron sync (AMFI ISIN + NSE yfinance + user cadence + deduplicated alert emails) test passed.")
 
 
